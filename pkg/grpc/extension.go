@@ -11,12 +11,13 @@ import (
 	"github.com/miru-project/miru-core/pkg/extension/js"
 	"github.com/miru-project/miru-core/proto/generate/proto"
 	"github.com/miru-project/miru-core/router/handler"
+	"google.golang.org/grpc/codes"
 )
 
 func (s *MiruCoreServer) Search(ctx context.Context, req *proto.SearchRequest) (*proto.SearchResponse, error) {
 	res := handler.Search(strconv.Itoa(int(req.Page)), req.Pkg, req.Kw, req.Filter)
-	if res.Code != 200 {
-		return nil, fmt.Errorf("search failed with code %d: %s", res.Code, res.Message)
+	if err := resultErr("search "+req.Pkg, res); err != nil {
+		return nil, err
 	}
 
 	return &proto.SearchResponse{Items: res.Data}, nil
@@ -24,8 +25,8 @@ func (s *MiruCoreServer) Search(ctx context.Context, req *proto.SearchRequest) (
 
 func (s *MiruCoreServer) CreateFilter(ctx context.Context, req *proto.CreateFilterRequest) (*proto.CreateFilterResponse, error) {
 	res := handler.CreateFilter(req.Pkg, req.Filter)
-	if res.Code != 200 {
-		return nil, fmt.Errorf("create filter failed with code %d: %s", res.Code, res.Message)
+	if err := resultErr("create filter "+req.Pkg, res); err != nil {
+		return nil, err
 	}
 
 	return &proto.CreateFilterResponse{Filters: res.Data}, nil
@@ -33,8 +34,8 @@ func (s *MiruCoreServer) CreateFilter(ctx context.Context, req *proto.CreateFilt
 
 func (s *MiruCoreServer) Latest(ctx context.Context, req *proto.LatestRequest) (*proto.LatestResponse, error) {
 	res := handler.Latest(strconv.Itoa(int(req.Page)), req.Pkg)
-	if res.Code != 200 {
-		return nil, fmt.Errorf("latest failed with code %d: %s", res.Code, res.Message)
+	if err := resultErr("latest "+req.Pkg, res); err != nil {
+		return nil, err
 	}
 	if res.Data == nil {
 		return &proto.LatestResponse{}, nil
@@ -45,8 +46,8 @@ func (s *MiruCoreServer) Latest(ctx context.Context, req *proto.LatestRequest) (
 
 func (s *MiruCoreServer) Detail(ctx context.Context, req *proto.DetailRequest) (*proto.DetailResponse, error) {
 	res := handler.Detail(req.Pkg, req.Url)
-	if res.Code != 200 {
-		return nil, fmt.Errorf("detail failed with code %d: %s", res.Code, res.Message)
+	if err := resultErr("detail "+req.Pkg, res); err != nil {
+		return nil, err
 	}
 
 	return &proto.DetailResponse{Data: res.Data}, nil
@@ -54,11 +55,14 @@ func (s *MiruCoreServer) Detail(ctx context.Context, req *proto.DetailRequest) (
 
 func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*proto.WatchResponse, error) {
 	res, api := handler.Watch(req.Pkg, req.Url)
-	if res.Code != 200 {
-		return nil, fmt.Errorf("watch failed with code %d: %s", res.Code, res.Message)
+	if err := resultErr("watch "+req.Pkg, res); err != nil {
+		return nil, err
 	}
 	if api == nil {
-		return nil, fmt.Errorf("extension metadata not found for package %q", req.Pkg)
+		return nil, newAppError(
+			fmt.Errorf("extension metadata not found for package %q", req.Pkg),
+			codes.NotFound, "watch "+req.Pkg,
+		)
 	}
 
 	watchResp := &proto.WatchResponse{}
@@ -77,7 +81,10 @@ func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*p
 		case *proto.ExtensionAllWatch:
 			watchResp.Data = &proto.WatchResponse_All{All: d}
 		default:
-			return nil, fmt.Errorf("watch result for golang extension %q does not conform to the V2 watch contract (got %T); golang extensions must return proto.ExtensionWatch or proto.ExtensionAllWatch", req.Pkg, res.Data)
+			return nil, newAppError(
+				fmt.Errorf("watch result for golang extension %q does not conform to the V2 watch contract (got %T); golang extensions must return proto.ExtensionWatch or proto.ExtensionAllWatch", req.Pkg, res.Data),
+				codes.Internal, "watch "+req.Pkg,
+			)
 		}
 		sanitizeWatchResponse(watchResp)
 		return watchResp, nil
@@ -90,7 +97,7 @@ func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*p
 		// V2 returns the generic ExtensionWatch which contains mirrors
 		data, err := endpoint.Unmarshal[proto.ExtensionWatch](res.Data)
 		if err != nil {
-			return nil, fmt.Errorf("failed to unmarshal v2 watch for %q: %w", req.Pkg, err)
+			return nil, newAppError(fmt.Errorf("failed to unmarshal v2 watch: %w", err), codes.Internal, "watch "+req.Pkg)
 		}
 		watchResp.Data = &proto.WatchResponse_Watch{Watch: data}
 	} else {
@@ -98,29 +105,32 @@ func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*p
 		case extension.WatchTypeBangumi:
 			data, err := endpoint.Unmarshal[proto.ExtensionBangumiWatch](res.Data)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "watch ExtensionBangumiWatch")
 			}
 			watchResp.Data = &proto.WatchResponse_Bangumi{Bangumi: data}
 		case extension.WatchTypeManga:
 			data, err := endpoint.Unmarshal[proto.ExtensionMangaWatch](res.Data)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "watch ExtensionMangaWatch")
 			}
 			watchResp.Data = &proto.WatchResponse_Manga{Manga: data}
 		case extension.WatchTypeFikushon:
 			data, err := endpoint.Unmarshal[proto.ExtensionFikushonWatch](res.Data)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "watch ExtensionFikushonWatch")
 			}
 			watchResp.Data = &proto.WatchResponse_Fikushon{Fikushon: data}
 		case extension.WatchTypeAll:
 			data, err := endpoint.Unmarshal[proto.ExtensionAllWatch](res.Data)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "watch ExtensionAllWatch")
 			}
 			watchResp.Data = &proto.WatchResponse_All{All: data}
 		default:
-			return nil, fmt.Errorf("watch result for extension %q does not conform to any known watch type (got %q)", req.Pkg, api.WatchType)
+			return nil, newAppError(
+				fmt.Errorf("watch result does not conform to any known watch type (got %q)", api.WatchType),
+				codes.Internal, "watch "+req.Pkg,
+			)
 		}
 	}
 
@@ -131,17 +141,17 @@ func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*p
 func (s *MiruCoreServer) Mirror(ctx context.Context, req *proto.MirrorRequest) (*proto.MirrorResponse, error) {
 	rt, err := endpoint.GetRuntime(req.Pkg)
 	if err != nil {
-		return nil, err
+		return nil, newAppError(err, codes.NotFound, "mirror "+req.Pkg)
 	}
 
 	res, err := rt.Mirror(req.Pkg, req.Url)
 	if err != nil {
-		return nil, err
+		return nil, newAppError(err, codes.Internal, "mirror "+req.Pkg)
 	}
 
 	api, err := rt.GetExtensionMeta(req.Pkg)
 	if err != nil {
-		return nil, err
+		return nil, newAppError(err, codes.NotFound, "mirror "+req.Pkg)
 	}
 
 	mirrorResp := &proto.MirrorResponse{}
@@ -155,29 +165,32 @@ func (s *MiruCoreServer) Mirror(ctx context.Context, req *proto.MirrorRequest) (
 		case extension.WatchTypeBangumi:
 			data, err := endpoint.Unmarshal[proto.ExtensionBangumiWatch](res)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "mirror ExtensionBangumiWatch")
 			}
 			mirrorResp.Data = &proto.MirrorResponse_Bangumi{Bangumi: data}
 		case extension.WatchTypeManga:
 			data, err := endpoint.Unmarshal[proto.ExtensionMangaWatch](res)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "mirror ExtensionMangaWatch")
 			}
 			mirrorResp.Data = &proto.MirrorResponse_Manga{Manga: data}
 		case extension.WatchTypeFikushon:
 			data, err := endpoint.Unmarshal[proto.ExtensionFikushonWatch](res)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "mirror ExtensionFikushonWatch")
 			}
 			mirrorResp.Data = &proto.MirrorResponse_Fikushon{Fikushon: data}
 		case extension.WatchTypeAll:
 			data, err := endpoint.Unmarshal[proto.ExtensionAllWatch](res)
 			if err != nil {
-				return nil, err
+				return nil, newAppError(err, codes.Internal, "mirror ExtensionAllWatch")
 			}
 			mirrorResp.Data = &proto.MirrorResponse_All{All: data}
 		default:
-			return nil, fmt.Errorf("mirror result for extension %q (golang runtime) does not conform to any known watch type (got %q)", req.Pkg, api.WatchType)
+			return nil, newAppError(
+				fmt.Errorf("mirror result (golang runtime) does not conform to any known watch type (got %q)", api.WatchType),
+				codes.Internal, "mirror "+req.Pkg,
+			)
 		}
 		// Default every resolved stream/mirror through miru-core (like torrents),
 		// so the player/downloader fetches it server-side with the mirror headers
@@ -191,29 +204,32 @@ func (s *MiruCoreServer) Mirror(ctx context.Context, req *proto.MirrorRequest) (
 	case extension.WatchTypeBangumi:
 		data, err := endpoint.Unmarshal[proto.ExtensionBangumiWatch](res)
 		if err != nil {
-			return nil, err
+			return nil, newAppError(err, codes.Internal, "mirror ExtensionBangumiWatch")
 		}
 		mirrorResp.Data = &proto.MirrorResponse_Bangumi{Bangumi: data}
 	case extension.WatchTypeManga:
 		data, err := endpoint.Unmarshal[proto.ExtensionMangaWatch](res)
 		if err != nil {
-			return nil, err
+			return nil, newAppError(err, codes.Internal, "mirror ExtensionMangaWatch")
 		}
 		mirrorResp.Data = &proto.MirrorResponse_Manga{Manga: data}
 	case extension.WatchTypeFikushon:
 		data, err := endpoint.Unmarshal[proto.ExtensionFikushonWatch](res)
 		if err != nil {
-			return nil, err
+			return nil, newAppError(err, codes.Internal, "mirror ExtensionFikushonWatch")
 		}
 		mirrorResp.Data = &proto.MirrorResponse_Fikushon{Fikushon: data}
 	case extension.WatchTypeAll:
 		data, err := endpoint.Unmarshal[proto.ExtensionAllWatch](res)
 		if err != nil {
-			return nil, err
+			return nil, newAppError(err, codes.Internal, "mirror ExtensionAllWatch")
 		}
 		mirrorResp.Data = &proto.MirrorResponse_All{All: data}
 	default:
-		return nil, fmt.Errorf("mirror result for extension %q does not conform to any known watch type (got %q)", req.Pkg, api.WatchType)
+		return nil, newAppError(
+			fmt.Errorf("mirror result does not conform to any known watch type (got %q)", api.WatchType),
+			codes.Internal, "mirror "+req.Pkg,
+		)
 	}
 
 	// Sanitize before proxying so proxy URL building operates on valid UTF-8.

@@ -11,7 +11,7 @@ import (
 func (s *MiruCoreServer) GetAppSetting(ctx context.Context, req *proto.GetAppSettingRequest) (*proto.GetAppSettingResponse, error) {
 	res, err := handler.GetAppSetting()
 	if err != nil {
-		return nil, err
+		return nil, errInfra("GetAppSetting", err)
 	}
 
 	settings := res.Data.([]*ent.AppSetting)

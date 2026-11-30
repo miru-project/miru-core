@@ -31,7 +31,7 @@ func (s *MiruCoreServer) ListTorrent(ctx context.Context, req *proto.ListTorrent
 func (s *MiruCoreServer) AddTorrent(ctx context.Context, req *proto.AddTorrentRequest) (*proto.AddTorrentResponse, error) {
 	res, err := torrent.AddTorrent(req.Url, req.Title, req.Package)
 	if err != nil {
-		return nil, err
+		return nil, errInfra("AddTorrent", err)
 	}
 
 	detailJson, _ := json.Marshal(res.Detail)
@@ -46,7 +46,7 @@ func (s *MiruCoreServer) AddTorrent(ctx context.Context, req *proto.AddTorrentRe
 func (s *MiruCoreServer) AddMagnet(ctx context.Context, req *proto.AddMagnetRequest) (*proto.AddMagnetResponse, error) {
 	res, err := torrent.AddMagnet(req.Url, req.Title, req.Package)
 	if err != nil {
-		return nil, err
+		return nil, errInfra("AddMagnet", err)
 	}
 
 	detailJson, _ := json.Marshal(res.Detail)
@@ -61,7 +61,7 @@ func (s *MiruCoreServer) AddMagnet(ctx context.Context, req *proto.AddMagnetRequ
 func (s *MiruCoreServer) DeleteTorrent(ctx context.Context, req *proto.DeleteTorrentRequest) (*proto.DeleteTorrentResponse, error) {
 	err := torrent.DeleteTorrent(req.InfoHash, false)
 	if err != nil {
-		return nil, err
+		return nil, errInfra("DeleteTorrent", err)
 	}
 	return &proto.DeleteTorrentResponse{Message: "Success"}, nil
 }

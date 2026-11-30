@@ -129,7 +129,10 @@ func StartServer() {
 
 	event.SetHelloCacheInvalidator(invalidateHelloCache)
 
-	s := grpc.NewServer()
+	s := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(statusUnaryInterceptor),
+		grpc.ChainStreamInterceptor(statusStreamInterceptor),
+	)
 	srv := &MiruCoreServer{}
 	proto.RegisterMiruCoreServiceServer(s, srv)
 	proto.RegisterAppSettingServiceServer(s, srv)

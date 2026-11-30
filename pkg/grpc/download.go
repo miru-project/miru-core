@@ -22,7 +22,7 @@ func (s *MiruCoreServer) GetStorageStats(ctx context.Context, req *proto.GetStor
 	// 1) Completed (persisted) downloads grouped by category.
 	downloads, err := db.GetAllDownloads()
 	if err != nil {
-		return nil, err
+		return nil, errInfra("GetStorageStats", err)
 	}
 	completedPaths := make(map[string]struct{})
 	for _, d := range downloads {
@@ -107,7 +107,7 @@ func (s *MiruCoreServer) GetDownloadStatus(ctx context.Context, req *proto.GetDo
 func (s *MiruCoreServer) CancelDownload(ctx context.Context, req *proto.CancelDownloadRequest) (*proto.CancelDownloadResponse, error) {
 	err := download.CancelTask(int(req.TaskId))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("CancelDownload", err)
 	}
 	return &proto.CancelDownloadResponse{Message: "Success"}, nil
 }
@@ -115,7 +115,7 @@ func (s *MiruCoreServer) CancelDownload(ctx context.Context, req *proto.CancelDo
 func (s *MiruCoreServer) ResumeDownload(ctx context.Context, req *proto.ResumeDownloadRequest) (*proto.ResumeDownloadResponse, error) {
 	err := download.ResumeTask(int(req.TaskId))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("ResumeDownload", err)
 	}
 	return &proto.ResumeDownloadResponse{Message: "Success"}, nil
 }
@@ -123,7 +123,7 @@ func (s *MiruCoreServer) ResumeDownload(ctx context.Context, req *proto.ResumeDo
 func (s *MiruCoreServer) PauseDownload(ctx context.Context, req *proto.PauseDownloadRequest) (*proto.PauseDownloadResponse, error) {
 	err := download.PauseTask(int(req.TaskId))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("PauseDownload", err)
 	}
 	return &proto.PauseDownloadResponse{Message: "Success"}, nil
 }
@@ -132,7 +132,7 @@ func (s *MiruCoreServer) UpdateDownloadStatus(ctx context.Context, req *proto.Up
 	status := download.DownloadStatus()
 	p, ok := status[int(req.TaskId)]
 	if !ok {
-		return nil, fmt.Errorf("task %d not found", req.TaskId)
+		return nil, errNotFound("update download status", fmt.Errorf("task %d not found", req.TaskId))
 	}
 	// Completed is terminal: a duplicate/racing frontend attempt must never
 	// downgrade a genuinely completed task to Failed.
@@ -158,7 +158,7 @@ func (s *MiruCoreServer) UpdateDownloadStatus(ctx context.Context, req *proto.Up
 
 func (s *MiruCoreServer) SetDownloadPriority(ctx context.Context, req *proto.SetDownloadPriorityRequest) (*proto.SetDownloadPriorityResponse, error) {
 	if err := download.SetPriority(int(req.TaskId), int(req.Priority)); err != nil {
-		return nil, err
+		return nil, errInfra("SetDownloadPriority", err)
 	}
 	return &proto.SetDownloadPriorityResponse{Message: "Success"}, nil
 }
@@ -174,7 +174,7 @@ func (s *MiruCoreServer) ReorderDownloads(ctx context.Context, req *proto.Reorde
 		ids[i] = int(v)
 	}
 	if err := download.ReorderTasks(ids); err != nil {
-		return nil, err
+		return nil, errInfra("ReorderDownloads", err)
 	}
 	return &proto.ReorderDownloadsResponse{Message: "Success"}, nil
 }
@@ -182,7 +182,7 @@ func (s *MiruCoreServer) ReorderDownloads(ctx context.Context, req *proto.Reorde
 func (s *MiruCoreServer) Download(ctx context.Context, req *proto.DownloadRequest) (*proto.DownloadResponse, error) {
 	res, err := download.Download(req.DownloadPath, req.Url, req.Headers, string(mediaTypeFromProto(req.GetMediaType())), req.Title, req.Package, req.Key, req.DetailUrl, req.WatchUrl, download.CategoryFromProto(req.GetCategory()))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("Download", err)
 	}
 
 	protoVariants := make([]*proto.AvailableHlsVariant, len(res.VariantSummary))
@@ -204,7 +204,7 @@ func (s *MiruCoreServer) Download(ctx context.Context, req *proto.DownloadReques
 func (s *MiruCoreServer) GetAllDownloads(ctx context.Context, req *proto.GetAllDownloadsRequest) (*proto.GetAllDownloadsResponse, error) {
 	downloads, err := db.GetAllDownloads()
 	if err != nil {
-		return nil, err
+		return nil, errInfra("GetAllDownloads", err)
 	}
 	protoDownloads := make([]*proto.Download, len(downloads))
 	for i, d := range downloads {
@@ -216,7 +216,7 @@ func (s *MiruCoreServer) GetAllDownloads(ctx context.Context, req *proto.GetAllD
 func (s *MiruCoreServer) GetDownloadsByPackageAndDetailUrl(ctx context.Context, req *proto.GetDownloadsByPackageAndDetailUrlRequest) (*proto.GetDownloadsByPackageAndDetailUrlResponse, error) {
 	downloads, err := db.GetDownloadsByPackageAndDetailUrl(req.Package, req.DetailUrl)
 	if err != nil {
-		return nil, err
+		return nil, errInfra("GetDownloadsByPackageAndDetailUrl", err)
 	}
 	protoDownloads := make([]*proto.Download, len(downloads))
 	for i, d := range downloads {
@@ -228,7 +228,7 @@ func (s *MiruCoreServer) GetDownloadsByPackageAndDetailUrl(ctx context.Context, 
 func (s *MiruCoreServer) GetDownloadByPackageWatchUrlDetailUrl(ctx context.Context, req *proto.GetDownloadByPackageWatchUrlDetailUrlRequest) (*proto.GetDownloadByPackageWatchUrlDetailUrlResponse, error) {
 	d, err := db.GetDownloadByPackageWatchUrlDetailUrl(req.Package, req.WatchUrl, req.DetailUrl)
 	if d == nil {
-		return nil, err
+		return nil, errInfra("GetDownloadByPackageWatchUrlDetailUrl", err)
 	}
 	return &proto.GetDownloadByPackageWatchUrlDetailUrlResponse{
 		Download: toProtoDownload(d),
@@ -242,7 +242,7 @@ func (s *MiruCoreServer) DeleteDownload(ctx context.Context, req *proto.DeleteDo
 	}
 	err = db.DeleteDownloadByID(int(req.Id))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("DeleteDownload", err)
 	}
 	return &proto.DeleteDownloadResponse{Message: "Success"}, nil
 }

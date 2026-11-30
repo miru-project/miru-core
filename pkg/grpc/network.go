@@ -12,7 +12,7 @@ import (
 func (s *MiruCoreServer) SetCookie(ctx context.Context, req *proto.SetCookieRequest) (*proto.SetCookieResponse, error) {
 	err := network.SetCookiesString(req.Url, strings.Split(req.Cookie, ";"))
 	if err != nil {
-		return nil, err
+		return nil, errInfra("SetCookie", err)
 	}
 	return &proto.SetCookieResponse{Message: "Success"}, nil
 }
