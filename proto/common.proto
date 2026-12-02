@@ -100,6 +100,39 @@ message AvailableHlsVariant {
   string resolution = 1;
   string url = 2;
   string codec = 3;
+  // Estimated size of the variant, when it can be derived. Estimated from the
+  // declared bitrate (HLS) or the Content-Length (single file) — never exact
+  // for HLS, because segment lengths are only known after fetching.
+  int64 estimated_bytes = 4;
+  // Declared bitrate in bits per second (HLS EXT-X-STREAM-INF BANDWIDTH), 0
+  // when the playlist did not declare one.
+  int64 bandwidth = 5;
+}
+
+// MediaProbe reports what one stream URL is and how big it will probably be,
+// WITHOUT queueing a download. It is the read-only counterpart of Download for
+// UI that needs a size/quality estimate before the user commits.
+message ProbeMediaRequest {
+  string url = 1;
+  // Content type hint: hls | mp4 | torrent | magnet. Empty = infer from URL.
+  string media_type = 2;
+  map<string, string> headers = 3;
+}
+
+message ProbeMediaResponse {
+  // hls | mp4 | torrent | magnet | ""
+  string media_type = 1;
+  // For an HLS master: one entry per variant. For a single file: one entry
+  // carrying the Content-Length.
+  repeated AvailableHlsVariant variants = 2;
+  // Size of the whole asset when it is a single file (Content-Length), or the
+  // largest rung's estimate when a ladder was reported. 0 when unknown.
+  int64 estimated_bytes = 3;
+  // Container duration in seconds, when known.
+  double duration_seconds = 4;
+  // True when estimated_bytes came from a declared bitrate rather than a
+  // measured Content-Length, so the UI can label it "~".
+  bool estimated = 5;
 }
 
 

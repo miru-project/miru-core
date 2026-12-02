@@ -129,6 +129,10 @@ service DownloadService {
   // bytes occupied by in-progress (temp) downloads.
   rpc GetStorageStats(GetStorageStatsRequest)
       returns (GetStorageStatsResponse);
+
+  // Read-only size/quality probe. Unlike Download it queues nothing, so the
+  // UI can show "~412 MB at 1080p" before the user commits.
+  rpc ProbeMedia(ProbeMediaRequest) returns (ProbeMediaResponse);
 }
 
 // StorageStats groups occupied bytes by content category plus temp downloads.

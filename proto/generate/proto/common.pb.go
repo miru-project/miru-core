@@ -608,10 +608,17 @@ func (x *TorrentStats) GetTotalUp() int64 {
 }
 
 type AvailableHlsVariant struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Resolution    string                 `protobuf:"bytes,1,opt,name=resolution,proto3" json:"resolution,omitempty"`
-	Url           string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
-	Codec         string                 `protobuf:"bytes,3,opt,name=codec,proto3" json:"codec,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Resolution string                 `protobuf:"bytes,1,opt,name=resolution,proto3" json:"resolution,omitempty"`
+	Url        string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	Codec      string                 `protobuf:"bytes,3,opt,name=codec,proto3" json:"codec,omitempty"`
+	// Estimated size of the variant, when it can be derived. Estimated from the
+	// declared bitrate (HLS) or the Content-Length (single file) — never exact
+	// for HLS, because segment lengths are only known after fetching.
+	EstimatedBytes int64 `protobuf:"varint,4,opt,name=estimated_bytes,json=estimatedBytes,proto3" json:"estimated_bytes,omitempty"`
+	// Declared bitrate in bits per second (HLS EXT-X-STREAM-INF BANDWIDTH), 0
+	// when the playlist did not declare one.
+	Bandwidth     int64 `protobuf:"varint,5,opt,name=bandwidth,proto3" json:"bandwidth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -667,6 +674,168 @@ func (x *AvailableHlsVariant) GetCodec() string {
 	return ""
 }
 
+func (x *AvailableHlsVariant) GetEstimatedBytes() int64 {
+	if x != nil {
+		return x.EstimatedBytes
+	}
+	return 0
+}
+
+func (x *AvailableHlsVariant) GetBandwidth() int64 {
+	if x != nil {
+		return x.Bandwidth
+	}
+	return 0
+}
+
+// MediaProbe reports what one stream URL is and how big it will probably be,
+// WITHOUT queueing a download. It is the read-only counterpart of Download for
+// UI that needs a size/quality estimate before the user commits.
+type ProbeMediaRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Url   string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
+	// Content type hint: hls | mp4 | torrent | magnet. Empty = infer from URL.
+	MediaType     string            `protobuf:"bytes,2,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	Headers       map[string]string `protobuf:"bytes,3,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProbeMediaRequest) Reset() {
+	*x = ProbeMediaRequest{}
+	mi := &file_proto_common_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeMediaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeMediaRequest) ProtoMessage() {}
+
+func (x *ProbeMediaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_common_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeMediaRequest.ProtoReflect.Descriptor instead.
+func (*ProbeMediaRequest) Descriptor() ([]byte, []int) {
+	return file_proto_common_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ProbeMediaRequest) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *ProbeMediaRequest) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+func (x *ProbeMediaRequest) GetHeaders() map[string]string {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+type ProbeMediaResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// hls | mp4 | torrent | magnet | ""
+	MediaType string `protobuf:"bytes,1,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	// For an HLS master: one entry per variant. For a single file: one entry
+	// carrying the Content-Length.
+	Variants []*AvailableHlsVariant `protobuf:"bytes,2,rep,name=variants,proto3" json:"variants,omitempty"`
+	// Size of the whole asset when it is a single file (Content-Length), or the
+	// largest rung's estimate when a ladder was reported. 0 when unknown.
+	EstimatedBytes int64 `protobuf:"varint,3,opt,name=estimated_bytes,json=estimatedBytes,proto3" json:"estimated_bytes,omitempty"`
+	// Container duration in seconds, when known.
+	DurationSeconds float64 `protobuf:"fixed64,4,opt,name=duration_seconds,json=durationSeconds,proto3" json:"duration_seconds,omitempty"`
+	// True when estimated_bytes came from a declared bitrate rather than a
+	// measured Content-Length, so the UI can label it "~".
+	Estimated     bool `protobuf:"varint,5,opt,name=estimated,proto3" json:"estimated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProbeMediaResponse) Reset() {
+	*x = ProbeMediaResponse{}
+	mi := &file_proto_common_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeMediaResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeMediaResponse) ProtoMessage() {}
+
+func (x *ProbeMediaResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_common_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeMediaResponse.ProtoReflect.Descriptor instead.
+func (*ProbeMediaResponse) Descriptor() ([]byte, []int) {
+	return file_proto_common_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ProbeMediaResponse) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+func (x *ProbeMediaResponse) GetVariants() []*AvailableHlsVariant {
+	if x != nil {
+		return x.Variants
+	}
+	return nil
+}
+
+func (x *ProbeMediaResponse) GetEstimatedBytes() int64 {
+	if x != nil {
+		return x.EstimatedBytes
+	}
+	return 0
+}
+
+func (x *ProbeMediaResponse) GetDurationSeconds() float64 {
+	if x != nil {
+		return x.DurationSeconds
+	}
+	return 0
+}
+
+func (x *ProbeMediaResponse) GetEstimated() bool {
+	if x != nil {
+		return x.Estimated
+	}
+	return false
+}
+
 // Download
 type Download struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
@@ -693,7 +862,7 @@ type Download struct {
 
 func (x *Download) Reset() {
 	*x = Download{}
-	mi := &file_proto_common_proto_msgTypes[4]
+	mi := &file_proto_common_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -705,7 +874,7 @@ func (x *Download) String() string {
 func (*Download) ProtoMessage() {}
 
 func (x *Download) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_common_proto_msgTypes[4]
+	mi := &file_proto_common_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -718,7 +887,7 @@ func (x *Download) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Download.ProtoReflect.Descriptor instead.
 func (*Download) Descriptor() ([]byte, []int) {
-	return file_proto_common_proto_rawDescGZIP(), []int{4}
+	return file_proto_common_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Download) GetId() int32 {
@@ -838,7 +1007,7 @@ type TorrentResult struct {
 
 func (x *TorrentResult) Reset() {
 	*x = TorrentResult{}
-	mi := &file_proto_common_proto_msgTypes[5]
+	mi := &file_proto_common_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -850,7 +1019,7 @@ func (x *TorrentResult) String() string {
 func (*TorrentResult) ProtoMessage() {}
 
 func (x *TorrentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_common_proto_msgTypes[5]
+	mi := &file_proto_common_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -863,7 +1032,7 @@ func (x *TorrentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TorrentResult.ProtoReflect.Descriptor instead.
 func (*TorrentResult) Descriptor() ([]byte, []int) {
-	return file_proto_common_proto_rawDescGZIP(), []int{5}
+	return file_proto_common_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TorrentResult) GetInfoHash() string {
@@ -928,13 +1097,30 @@ const file_proto_common_proto_rawDesc = "" +
 	"\fTorrentStats\x12\x1d\n" +
 	"\n" +
 	"total_down\x18\x01 \x01(\x03R\ttotalDown\x12\x19\n" +
-	"\btotal_up\x18\x02 \x01(\x03R\atotalUp\"]\n" +
+	"\btotal_up\x18\x02 \x01(\x03R\atotalUp\"\xa4\x01\n" +
 	"\x13AvailableHlsVariant\x12\x1e\n" +
 	"\n" +
 	"resolution\x18\x01 \x01(\tR\n" +
 	"resolution\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +
-	"\x05codec\x18\x03 \x01(\tR\x05codec\"\xa6\x04\n" +
+	"\x05codec\x18\x03 \x01(\tR\x05codec\x12'\n" +
+	"\x0festimated_bytes\x18\x04 \x01(\x03R\x0eestimatedBytes\x12\x1c\n" +
+	"\tbandwidth\x18\x05 \x01(\x03R\tbandwidth\"\xc0\x01\n" +
+	"\x11ProbeMediaRequest\x12\x10\n" +
+	"\x03url\x18\x01 \x01(\tR\x03url\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x02 \x01(\tR\tmediaType\x12>\n" +
+	"\aheaders\x18\x03 \x03(\v2$.miru.ProbeMediaRequest.HeadersEntryR\aheaders\x1a:\n" +
+	"\fHeadersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdc\x01\n" +
+	"\x12ProbeMediaResponse\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x01 \x01(\tR\tmediaType\x125\n" +
+	"\bvariants\x18\x02 \x03(\v2\x19.miru.AvailableHlsVariantR\bvariants\x12'\n" +
+	"\x0festimated_bytes\x18\x03 \x01(\x03R\x0eestimatedBytes\x12)\n" +
+	"\x10duration_seconds\x18\x04 \x01(\x01R\x0fdurationSeconds\x12\x1c\n" +
+	"\testimated\x18\x05 \x01(\bR\testimated\"\xa6\x04\n" +
 	"\bDownload\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x05R\x02id\x12\x10\n" +
 	"\x03url\x18\x02 \x03(\tR\x03url\x125\n" +
@@ -1005,7 +1191,7 @@ func file_proto_common_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_common_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_proto_common_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_proto_common_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_proto_common_proto_goTypes = []any{
 	(DownloadStatus)(0),         // 0: miru.DownloadStatus
 	(DownloadAction)(0),         // 1: miru.DownloadAction
@@ -1015,23 +1201,28 @@ var file_proto_common_proto_goTypes = []any{
 	(*DownloadProgress)(nil),    // 5: miru.DownloadProgress
 	(*TorrentStats)(nil),        // 6: miru.TorrentStats
 	(*AvailableHlsVariant)(nil), // 7: miru.AvailableHlsVariant
-	(*Download)(nil),            // 8: miru.Download
-	(*TorrentResult)(nil),       // 9: miru.TorrentResult
-	nil,                         // 10: miru.Download.HeadersEntry
+	(*ProbeMediaRequest)(nil),   // 8: miru.ProbeMediaRequest
+	(*ProbeMediaResponse)(nil),  // 9: miru.ProbeMediaResponse
+	(*Download)(nil),            // 10: miru.Download
+	(*TorrentResult)(nil),       // 11: miru.TorrentResult
+	nil,                         // 12: miru.ProbeMediaRequest.HeadersEntry
+	nil,                         // 13: miru.Download.HeadersEntry
 }
 var file_proto_common_proto_depIdxs = []int32{
 	0,  // 0: miru.DownloadProgress.status:type_name -> miru.DownloadStatus
 	3,  // 1: miru.DownloadProgress.media_type:type_name -> miru.DownloadMediaType
 	2,  // 2: miru.DownloadProgress.category:type_name -> miru.DownloadCategory
-	10, // 3: miru.Download.headers:type_name -> miru.Download.HeadersEntry
-	3,  // 4: miru.Download.media_type:type_name -> miru.DownloadMediaType
-	0,  // 5: miru.Download.status:type_name -> miru.DownloadStatus
-	2,  // 6: miru.Download.category:type_name -> miru.DownloadCategory
-	7,  // [7:7] is the sub-list for method output_type
-	7,  // [7:7] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	12, // 3: miru.ProbeMediaRequest.headers:type_name -> miru.ProbeMediaRequest.HeadersEntry
+	7,  // 4: miru.ProbeMediaResponse.variants:type_name -> miru.AvailableHlsVariant
+	13, // 5: miru.Download.headers:type_name -> miru.Download.HeadersEntry
+	3,  // 6: miru.Download.media_type:type_name -> miru.DownloadMediaType
+	0,  // 7: miru.Download.status:type_name -> miru.DownloadStatus
+	2,  // 8: miru.Download.category:type_name -> miru.DownloadCategory
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_proto_common_proto_init() }
@@ -1045,7 +1236,7 @@ func file_proto_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_common_proto_rawDesc), len(file_proto_common_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   7,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

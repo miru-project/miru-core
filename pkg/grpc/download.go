@@ -246,3 +246,14 @@ func (s *MiruCoreServer) DeleteDownload(ctx context.Context, req *proto.DeleteDo
 	}
 	return &proto.DeleteDownloadResponse{Message: "Success"}, nil
 }
+
+// ProbeMedia reports what a URL is and how big it will probably be, WITHOUT
+// queueing a download. It is the read-only counterpart of Download: the UI calls
+// it to render "~412 MB at 1080p" before the user commits.
+func (s *MiruCoreServer) ProbeMedia(ctx context.Context, req *proto.ProbeMediaRequest) (*proto.ProbeMediaResponse, error) {
+	res, err := download.ProbeMedia(req.Url, req.MediaType, req.Headers)
+	if err != nil {
+		return nil, errInfra("ProbeMedia", err)
+	}
+	return res, nil
+}

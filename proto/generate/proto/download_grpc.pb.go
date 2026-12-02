@@ -37,6 +37,7 @@ const (
 	DownloadService_SetDownloadConcurrent_FullMethodName                 = "/miru.DownloadService/SetDownloadConcurrent"
 	DownloadService_ReorderDownloads_FullMethodName                      = "/miru.DownloadService/ReorderDownloads"
 	DownloadService_GetStorageStats_FullMethodName                       = "/miru.DownloadService/GetStorageStats"
+	DownloadService_ProbeMedia_FullMethodName                            = "/miru.DownloadService/ProbeMedia"
 )
 
 // DownloadServiceClient is the client API for DownloadService service.
@@ -65,6 +66,9 @@ type DownloadServiceClient interface {
 	// Returns per-category storage usage for the given download path, including
 	// bytes occupied by in-progress (temp) downloads.
 	GetStorageStats(ctx context.Context, in *GetStorageStatsRequest, opts ...grpc.CallOption) (*GetStorageStatsResponse, error)
+	// Read-only size/quality probe. Unlike Download it queues nothing, so the
+	// UI can show "~412 MB at 1080p" before the user commits.
+	ProbeMedia(ctx context.Context, in *ProbeMediaRequest, opts ...grpc.CallOption) (*ProbeMediaResponse, error)
 }
 
 type downloadServiceClient struct {
@@ -255,6 +259,16 @@ func (c *downloadServiceClient) GetStorageStats(ctx context.Context, in *GetStor
 	return out, nil
 }
 
+func (c *downloadServiceClient) ProbeMedia(ctx context.Context, in *ProbeMediaRequest, opts ...grpc.CallOption) (*ProbeMediaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProbeMediaResponse)
+	err := c.cc.Invoke(ctx, DownloadService_ProbeMedia_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DownloadServiceServer is the server API for DownloadService service.
 // All implementations must embed UnimplementedDownloadServiceServer
 // for forward compatibility.
@@ -281,6 +295,9 @@ type DownloadServiceServer interface {
 	// Returns per-category storage usage for the given download path, including
 	// bytes occupied by in-progress (temp) downloads.
 	GetStorageStats(context.Context, *GetStorageStatsRequest) (*GetStorageStatsResponse, error)
+	// Read-only size/quality probe. Unlike Download it queues nothing, so the
+	// UI can show "~412 MB at 1080p" before the user commits.
+	ProbeMedia(context.Context, *ProbeMediaRequest) (*ProbeMediaResponse, error)
 	mustEmbedUnimplementedDownloadServiceServer()
 }
 
@@ -344,6 +361,9 @@ func (UnimplementedDownloadServiceServer) ReorderDownloads(context.Context, *Reo
 }
 func (UnimplementedDownloadServiceServer) GetStorageStats(context.Context, *GetStorageStatsRequest) (*GetStorageStatsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStorageStats not implemented")
+}
+func (UnimplementedDownloadServiceServer) ProbeMedia(context.Context, *ProbeMediaRequest) (*ProbeMediaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProbeMedia not implemented")
 }
 func (UnimplementedDownloadServiceServer) mustEmbedUnimplementedDownloadServiceServer() {}
 func (UnimplementedDownloadServiceServer) testEmbeddedByValue()                         {}
@@ -690,6 +710,24 @@ func _DownloadService_GetStorageStats_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DownloadService_ProbeMedia_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeMediaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DownloadServiceServer).ProbeMedia(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DownloadService_ProbeMedia_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DownloadServiceServer).ProbeMedia(ctx, req.(*ProbeMediaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DownloadService_ServiceDesc is the grpc.ServiceDesc for DownloadService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -768,6 +806,10 @@ var DownloadService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetStorageStats",
 			Handler:    _DownloadService_GetStorageStats_Handler,
+		},
+		{
+			MethodName: "ProbeMedia",
+			Handler:    _DownloadService_ProbeMedia_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

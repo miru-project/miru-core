@@ -2019,7 +2019,7 @@ const file_proto_download_proto_rawDesc = "" +
 	"_save_pathB\b\n" +
 	"\x06_error\"8\n" +
 	"\x1cUpdateDownloadStatusResponse\x12\x18\n" +
-	"\amessage\x18\x01 \x01(\tR\amessage2\x8a\f\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage2\xcb\f\n" +
 	"\x0fDownloadService\x12T\n" +
 	"\x11GetDownloadStatus\x12\x1e.miru.GetDownloadStatusRequest\x1a\x1f.miru.GetDownloadStatusResponse\x12K\n" +
 	"\x0eCancelDownload\x12\x1b.miru.CancelDownloadRequest\x1a\x1c.miru.CancelDownloadResponse\x12K\n" +
@@ -2039,7 +2039,9 @@ const file_proto_download_proto_rawDesc = "" +
 	"\x13SetDownloadPriority\x12 .miru.SetDownloadPriorityRequest\x1a!.miru.SetDownloadPriorityResponse\x12`\n" +
 	"\x15SetDownloadConcurrent\x12\".miru.SetDownloadConcurrentRequest\x1a#.miru.SetDownloadConcurrentResponse\x12Q\n" +
 	"\x10ReorderDownloads\x12\x1d.miru.ReorderDownloadsRequest\x1a\x1e.miru.ReorderDownloadsResponse\x12N\n" +
-	"\x0fGetStorageStats\x12\x1c.miru.GetStorageStatsRequest\x1a\x1d.miru.GetStorageStatsResponseB)Z'github.com/miru-project/miru-core/protob\x06proto3"
+	"\x0fGetStorageStats\x12\x1c.miru.GetStorageStatsRequest\x1a\x1d.miru.GetStorageStatsResponse\x12?\n" +
+	"\n" +
+	"ProbeMedia\x12\x17.miru.ProbeMediaRequest\x1a\x18.miru.ProbeMediaResponseB)Z'github.com/miru-project/miru-core/protob\x06proto3"
 
 var (
 	file_proto_download_proto_rawDescOnce sync.Once
@@ -2101,6 +2103,8 @@ var file_proto_download_proto_goTypes = []any{
 	(*TorrentResult)(nil),                                 // 43: miru.TorrentResult
 	(DownloadStatus)(0),                                   // 44: miru.DownloadStatus
 	(*DownloadProgress)(nil),                              // 45: miru.DownloadProgress
+	(*ProbeMediaRequest)(nil),                             // 46: miru.ProbeMediaRequest
+	(*ProbeMediaResponse)(nil),                            // 47: miru.ProbeMediaResponse
 }
 var file_proto_download_proto_depIdxs = []int32{
 	37, // 0: miru.GetDownloadStatusResponse.download_status:type_name -> miru.GetDownloadStatusResponse.DownloadStatusEntry
@@ -2133,26 +2137,28 @@ var file_proto_download_proto_depIdxs = []int32{
 	31, // 27: miru.DownloadService.SetDownloadConcurrent:input_type -> miru.SetDownloadConcurrentRequest
 	33, // 28: miru.DownloadService.ReorderDownloads:input_type -> miru.ReorderDownloadsRequest
 	27, // 29: miru.DownloadService.GetStorageStats:input_type -> miru.GetStorageStatsRequest
-	1,  // 30: miru.DownloadService.GetDownloadStatus:output_type -> miru.GetDownloadStatusResponse
-	3,  // 31: miru.DownloadService.CancelDownload:output_type -> miru.CancelDownloadResponse
-	5,  // 32: miru.DownloadService.ResumeDownload:output_type -> miru.ResumeDownloadResponse
-	7,  // 33: miru.DownloadService.PauseDownload:output_type -> miru.PauseDownloadResponse
-	9,  // 34: miru.DownloadService.Download:output_type -> miru.DownloadResponse
-	11, // 35: miru.DownloadService.GetAllDownloads:output_type -> miru.GetAllDownloadsResponse
-	13, // 36: miru.DownloadService.DeleteDownload:output_type -> miru.DeleteDownloadResponse
-	15, // 37: miru.DownloadService.GetDownloadsByPackageAndDetailUrl:output_type -> miru.GetDownloadsByPackageAndDetailUrlResponse
-	17, // 38: miru.DownloadService.GetDownloadByPackageWatchUrlDetailUrl:output_type -> miru.GetDownloadByPackageWatchUrlDetailUrlResponse
-	19, // 39: miru.DownloadService.ListTorrent:output_type -> miru.ListTorrentResponse
-	21, // 40: miru.DownloadService.AddTorrent:output_type -> miru.AddTorrentResponse
-	23, // 41: miru.DownloadService.DeleteTorrent:output_type -> miru.DeleteTorrentResponse
-	25, // 42: miru.DownloadService.AddMagnet:output_type -> miru.AddMagnetResponse
-	36, // 43: miru.DownloadService.UpdateDownloadStatus:output_type -> miru.UpdateDownloadStatusResponse
-	30, // 44: miru.DownloadService.SetDownloadPriority:output_type -> miru.SetDownloadPriorityResponse
-	32, // 45: miru.DownloadService.SetDownloadConcurrent:output_type -> miru.SetDownloadConcurrentResponse
-	34, // 46: miru.DownloadService.ReorderDownloads:output_type -> miru.ReorderDownloadsResponse
-	28, // 47: miru.DownloadService.GetStorageStats:output_type -> miru.GetStorageStatsResponse
-	30, // [30:48] is the sub-list for method output_type
-	12, // [12:30] is the sub-list for method input_type
+	46, // 30: miru.DownloadService.ProbeMedia:input_type -> miru.ProbeMediaRequest
+	1,  // 31: miru.DownloadService.GetDownloadStatus:output_type -> miru.GetDownloadStatusResponse
+	3,  // 32: miru.DownloadService.CancelDownload:output_type -> miru.CancelDownloadResponse
+	5,  // 33: miru.DownloadService.ResumeDownload:output_type -> miru.ResumeDownloadResponse
+	7,  // 34: miru.DownloadService.PauseDownload:output_type -> miru.PauseDownloadResponse
+	9,  // 35: miru.DownloadService.Download:output_type -> miru.DownloadResponse
+	11, // 36: miru.DownloadService.GetAllDownloads:output_type -> miru.GetAllDownloadsResponse
+	13, // 37: miru.DownloadService.DeleteDownload:output_type -> miru.DeleteDownloadResponse
+	15, // 38: miru.DownloadService.GetDownloadsByPackageAndDetailUrl:output_type -> miru.GetDownloadsByPackageAndDetailUrlResponse
+	17, // 39: miru.DownloadService.GetDownloadByPackageWatchUrlDetailUrl:output_type -> miru.GetDownloadByPackageWatchUrlDetailUrlResponse
+	19, // 40: miru.DownloadService.ListTorrent:output_type -> miru.ListTorrentResponse
+	21, // 41: miru.DownloadService.AddTorrent:output_type -> miru.AddTorrentResponse
+	23, // 42: miru.DownloadService.DeleteTorrent:output_type -> miru.DeleteTorrentResponse
+	25, // 43: miru.DownloadService.AddMagnet:output_type -> miru.AddMagnetResponse
+	36, // 44: miru.DownloadService.UpdateDownloadStatus:output_type -> miru.UpdateDownloadStatusResponse
+	30, // 45: miru.DownloadService.SetDownloadPriority:output_type -> miru.SetDownloadPriorityResponse
+	32, // 46: miru.DownloadService.SetDownloadConcurrent:output_type -> miru.SetDownloadConcurrentResponse
+	34, // 47: miru.DownloadService.ReorderDownloads:output_type -> miru.ReorderDownloadsResponse
+	28, // 48: miru.DownloadService.GetStorageStats:output_type -> miru.GetStorageStatsResponse
+	47, // 49: miru.DownloadService.ProbeMedia:output_type -> miru.ProbeMediaResponse
+	31, // [31:50] is the sub-list for method output_type
+	12, // [12:31] is the sub-list for method input_type
 	12, // [12:12] is the sub-list for extension type_name
 	12, // [12:12] is the sub-list for extension extendee
 	0,  // [0:12] is the sub-list for field type_name
