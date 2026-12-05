@@ -54,8 +54,8 @@ enum DownloadCategory {
 
 // Transport/media type of a download. The enum value names are lower-case and
 // match the stored ent column strings (unspecified / hls / mp4 / torrent /
-// magnet), so the wire string form can be passed through to the database
-// without any mapping conversion.
+// magnet / manga / novel), so the wire string form can be passed through to the
+// database without any mapping conversion.
 enum DownloadMediaType {
   // Unspecified / unknown media type. Backend will infer it from the URL.
   media_type_unspecified = 0;
@@ -67,6 +67,10 @@ enum DownloadMediaType {
   torrent = 3;
   // Magnet link (single file from the torrent).
   magnet = 4;
+  // Page-list download of manga images, packaged to .cbz by the backend.
+  media_type_manga = 5;
+  // Page-list download of novel text, packaged to .txt by the backend.
+  media_type_novel = 6;
 }
 
 message DownloadProgress {

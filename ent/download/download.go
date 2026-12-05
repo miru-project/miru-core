@@ -111,6 +111,8 @@ const (
 	MediaTypeMp4         MediaType = "mp4"
 	MediaTypeTorrent     MediaType = "torrent"
 	MediaTypeMagnet      MediaType = "magnet"
+	MediaTypeManga       MediaType = "manga"
+	MediaTypeNovel       MediaType = "novel"
 )
 
 func (mt MediaType) String() string {
@@ -120,7 +122,7 @@ func (mt MediaType) String() string {
 // MediaTypeValidator is a validator for the "media_type" field enum values. It is called by the builders before save.
 func MediaTypeValidator(mt MediaType) error {
 	switch mt {
-	case MediaTypeUnspecified, MediaTypeHls, MediaTypeMp4, MediaTypeTorrent, MediaTypeMagnet:
+	case MediaTypeUnspecified, MediaTypeHls, MediaTypeMp4, MediaTypeTorrent, MediaTypeMagnet, MediaTypeManga, MediaTypeNovel:
 		return nil
 	default:
 		return fmt.Errorf("download: invalid enum value for media_type field: %q", mt)

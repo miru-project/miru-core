@@ -28,7 +28,9 @@ import (
 	elliptic "crypto/elliptic"
 	_ "crypto/hkdf"
 	hmac "crypto/hmac"
+	hpke "crypto/hpke"
 	md5 "crypto/md5"
+	mldsa "crypto/mldsa"
 	mlkem "crypto/mlkem"
 	_ "crypto/pbkdf2"
 	rand "crypto/rand"
@@ -159,6 +161,7 @@ import (
 	utf16 "unicode/utf16"
 	utf8 "unicode/utf8"
 	_ "unique"
+	uuid "uuid"
 	_ "weak"
 	goquery "github.com/PuerkitoBio/goquery"
 	runtime_2 "github.com/miru-project/miru-core/pkg/extension/golang/runtime"
@@ -170,7 +173,7 @@ import (
 import "github.com/open2b/scriggo/native"
 
 func init() {
-	packages = make(native.Packages, 153)
+	packages = make(native.Packages, 156)
 	var decs native.Declarations
 	// "archive/tar"
 	decs = make(native.Declarations, 31)
@@ -641,6 +644,47 @@ func init() {
 		Name:         "hmac",
 		Declarations: decs,
 	}
+	// "crypto/hpke"
+	decs = make(native.Declarations, 35)
+	decs["AEAD"] = reflect.TypeFor[hpke.AEAD]()
+	decs["AES128GCM"] = hpke.AES128GCM
+	decs["AES256GCM"] = hpke.AES256GCM
+	decs["ChaCha20Poly1305"] = hpke.ChaCha20Poly1305
+	decs["DHKEM"] = hpke.DHKEM
+	decs["ExportOnly"] = hpke.ExportOnly
+	decs["HKDFSHA256"] = hpke.HKDFSHA256
+	decs["HKDFSHA384"] = hpke.HKDFSHA384
+	decs["HKDFSHA512"] = hpke.HKDFSHA512
+	decs["KDF"] = reflect.TypeFor[hpke.KDF]()
+	decs["KEM"] = reflect.TypeFor[hpke.KEM]()
+	decs["MLKEM1024"] = hpke.MLKEM1024
+	decs["MLKEM1024P384"] = hpke.MLKEM1024P384
+	decs["MLKEM768"] = hpke.MLKEM768
+	decs["MLKEM768P256"] = hpke.MLKEM768P256
+	decs["MLKEM768X25519"] = hpke.MLKEM768X25519
+	decs["NewAEAD"] = hpke.NewAEAD
+	decs["NewDHKEMPrivateKey"] = hpke.NewDHKEMPrivateKey
+	decs["NewDHKEMPublicKey"] = hpke.NewDHKEMPublicKey
+	decs["NewHybridPrivateKey"] = hpke.NewHybridPrivateKey
+	decs["NewHybridPublicKey"] = hpke.NewHybridPublicKey
+	decs["NewKDF"] = hpke.NewKDF
+	decs["NewKEM"] = hpke.NewKEM
+	decs["NewMLKEMPrivateKey"] = hpke.NewMLKEMPrivateKey
+	decs["NewMLKEMPublicKey"] = hpke.NewMLKEMPublicKey
+	decs["NewRecipient"] = hpke.NewRecipient
+	decs["NewSender"] = hpke.NewSender
+	decs["Open"] = hpke.Open
+	decs["PrivateKey"] = reflect.TypeFor[hpke.PrivateKey]()
+	decs["PublicKey"] = reflect.TypeFor[hpke.PublicKey]()
+	decs["Recipient"] = reflect.TypeFor[hpke.Recipient]()
+	decs["SHAKE128"] = hpke.SHAKE128
+	decs["SHAKE256"] = hpke.SHAKE256
+	decs["Seal"] = hpke.Seal
+	decs["Sender"] = reflect.TypeFor[hpke.Sender]()
+	packages["crypto/hpke"] = native.Package{
+		Name:         "hpke",
+		Declarations: decs,
+	}
 	// "crypto/md5"
 	decs = make(native.Declarations, 4)
 	decs["BlockSize"] = native.UntypedNumericConst("64")
@@ -649,6 +693,30 @@ func init() {
 	decs["Sum"] = md5.Sum
 	packages["crypto/md5"] = native.Package{
 		Name:         "md5",
+		Declarations: decs,
+	}
+	// "crypto/mldsa"
+	decs = make(native.Declarations, 18)
+	decs["GenerateKey"] = mldsa.GenerateKey
+	decs["MLDSA44"] = mldsa.MLDSA44
+	decs["MLDSA44PublicKeySize"] = native.UntypedNumericConst("1312")
+	decs["MLDSA44SignatureSize"] = native.UntypedNumericConst("2420")
+	decs["MLDSA65"] = mldsa.MLDSA65
+	decs["MLDSA65PublicKeySize"] = native.UntypedNumericConst("1952")
+	decs["MLDSA65SignatureSize"] = native.UntypedNumericConst("3309")
+	decs["MLDSA87"] = mldsa.MLDSA87
+	decs["MLDSA87PublicKeySize"] = native.UntypedNumericConst("2592")
+	decs["MLDSA87SignatureSize"] = native.UntypedNumericConst("4627")
+	decs["NewPrivateKey"] = mldsa.NewPrivateKey
+	decs["NewPublicKey"] = mldsa.NewPublicKey
+	decs["Options"] = reflect.TypeFor[mldsa.Options]()
+	decs["Parameters"] = reflect.TypeFor[mldsa.Parameters]()
+	decs["PrivateKey"] = reflect.TypeFor[mldsa.PrivateKey]()
+	decs["PrivateKeySize"] = native.UntypedNumericConst("32")
+	decs["PublicKey"] = reflect.TypeFor[mldsa.PublicKey]()
+	decs["Verify"] = mldsa.Verify
+	packages["crypto/mldsa"] = native.Package{
+		Name:         "mldsa",
 		Declarations: decs,
 	}
 	// "crypto/mlkem"
@@ -3580,13 +3648,14 @@ func init() {
 		Declarations: decs,
 	}
 	// "github.com/PuerkitoBio/goquery"
-	decs = make(native.Declarations, 16)
+	decs = make(native.Declarations, 17)
 	decs["CloneDocument"] = goquery.CloneDocument
 	decs["Document"] = reflect.TypeFor[goquery.Document]()
 	decs["Matcher"] = reflect.TypeFor[goquery.Matcher]()
 	decs["NewDocument"] = goquery.NewDocument
 	decs["NewDocumentFromNode"] = goquery.NewDocumentFromNode
 	decs["NewDocumentFromReader"] = goquery.NewDocumentFromReader
+	decs["NewDocumentFromReaderWithOptions"] = goquery.NewDocumentFromReaderWithOptions
 	decs["NewDocumentFromResponse"] = goquery.NewDocumentFromResponse
 	decs["NodeName"] = goquery.NodeName
 	decs["OuterHtml"] = goquery.OuterHtml
@@ -3602,7 +3671,7 @@ func init() {
 		Declarations: decs,
 	}
 	// "github.com/bogdanfinn/tls-client"
-	decs = make(native.Declarations, 77)
+	decs = make(native.Declarations, 79)
 	decs["BadPinHandlerFunc"] = reflect.TypeFor[tls_client.BadPinHandlerFunc]()
 	decs["CHROME_MAX_FIELD_SECTION_SIZE"] = native.UntypedNumericConst("262144")
 	decs["CandidateCipherSuites"] = reflect.TypeFor[tls_client.CandidateCipherSuites]()
@@ -3641,6 +3710,7 @@ func init() {
 	decs["WithAllowEmptyCookies"] = tls_client.WithAllowEmptyCookies
 	decs["WithBandwidthTracker"] = tls_client.WithBandwidthTracker
 	decs["WithCatchPanics"] = tls_client.WithCatchPanics
+	decs["WithCertificatePinner"] = tls_client.WithCertificatePinner
 	decs["WithCertificatePinning"] = tls_client.WithCertificatePinning
 	decs["WithCharlesProxy"] = tls_client.WithCharlesProxy
 	decs["WithClientProfile"] = tls_client.WithClientProfile
@@ -3657,6 +3727,7 @@ func init() {
 	decs["WithDisableIPV4"] = tls_client.WithDisableIPV4
 	decs["WithDisableIPV6"] = tls_client.WithDisableIPV6
 	decs["WithDisableSessionTickets"] = tls_client.WithDisableSessionTickets
+	decs["WithEnableCompression"] = tls_client.WithEnableCompression
 	decs["WithForceHttp1"] = tls_client.WithForceHttp1
 	decs["WithHandshakeTimeoutMilliseconds"] = tls_client.WithHandshakeTimeoutMilliseconds
 	decs["WithHeaders"] = tls_client.WithHeaders
@@ -7218,6 +7289,20 @@ func init() {
 	decs["ValidString"] = utf8.ValidString
 	packages["unicode/utf8"] = native.Package{
 		Name:         "utf8",
+		Declarations: decs,
+	}
+	// "uuid"
+	decs = make(native.Declarations, 8)
+	decs["Max"] = uuid.Max
+	decs["MustParse"] = uuid.MustParse
+	decs["New"] = uuid.New
+	decs["NewV4"] = uuid.NewV4
+	decs["NewV7"] = uuid.NewV7
+	decs["Nil"] = uuid.Nil
+	decs["Parse"] = uuid.Parse
+	decs["UUID"] = reflect.TypeFor[uuid.UUID]()
+	packages["uuid"] = native.Package{
+		Name:         "uuid",
 		Declarations: decs,
 	}
 }

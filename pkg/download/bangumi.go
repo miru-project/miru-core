@@ -41,6 +41,16 @@ func Download(fileLoc string, url string, header map[string]string, mediaType st
 		return downloadMp4(fileLoc, url, header, title, pkg, key, detailUrl, watchUrl, category)
 	}
 
+	// A page list download: manga images or novel text. The caller passes the
+	// whole URL list (pipe-separated — the proto DownloadRequest carries one
+	// url string) and the backend writes them as ordered page files for the
+	// frontend to package (CBZ / TXT).
+	if mediaType == "pages" || mediaType == "manga" || mediaType == "novel" {
+		urls := strings.Split(url, "|")
+		logger.Printf("Downloading %d pages for %s", len(urls), title)
+		return downloadPages(fileLoc, urls, header, MediaType(mediaType), title, pkg, key, detailUrl, watchUrl, category)
+	}
+
 	return MultipleLinkJson{}, errors.New("Unsupported media type: " + mediaType)
 }
 

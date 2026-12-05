@@ -296,8 +296,14 @@ func categoryToProto(category download.Category) proto.DownloadCategory {
 
 // mediaTypeToProto converts the internal download media type (in-memory value /
 // the ent enum column string) into the proto DownloadMediaType enum. Similar to
-// [categoryToProto], the value names are aligned (hls / mp4 / torrent / magnet),
-// so this is a direct mapping; any unknown value falls back to unspecified.
+// [categoryToProto], the value names are aligned (hls / mp4 / torrent / magnet /
+// manga / novel), so this is a direct mapping; any unknown value falls back to
+// unspecified.
+//
+// The page-list types (manga / novel) MUST be mapped: their progress counter
+// is a PAGE count (the downloader sets `Total: len(urls)`), so the app needs
+// the media type to know that "13 / 14" means pages and not bytes. Dropping
+// them to unspecified left the app printing a page count as a byte figure.
 func mediaTypeToProto(mt download.MediaType) proto.DownloadMediaType {
 	switch mt {
 	case download.Hls:
@@ -308,6 +314,10 @@ func mediaTypeToProto(mt download.MediaType) proto.DownloadMediaType {
 		return proto.DownloadMediaType_torrent
 	case download.Magnet:
 		return proto.DownloadMediaType_magnet
+	case download.Manga:
+		return proto.DownloadMediaType_media_type_manga
+	case download.Novel:
+		return proto.DownloadMediaType_media_type_novel
 	default:
 		return proto.DownloadMediaType_media_type_unspecified
 	}
@@ -326,6 +336,10 @@ func mediaTypeFromProto(mt proto.DownloadMediaType) download.MediaType {
 		return download.Torrent
 	case proto.DownloadMediaType_magnet:
 		return download.Magnet
+	case proto.DownloadMediaType_media_type_manga:
+		return download.MediaType("manga")
+	case proto.DownloadMediaType_media_type_novel:
+		return download.MediaType("novel")
 	default:
 		return ""
 	}

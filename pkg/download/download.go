@@ -69,6 +69,11 @@ const (
 	Mp4     MediaType = "mp4"
 	Torrent MediaType = "torrent"
 	Magnet  MediaType = "magnet"
+	// Manga / Novel are page-list downloads: the url field carries the page
+	// URLs and the task writes ordered page files for the frontend to
+	// package (CBZ / TXT).
+	Manga MediaType = "manga"
+	Novel MediaType = "novel"
 )
 
 // Category is the content category of a download, used for storage grouping.
@@ -276,6 +281,8 @@ func resumeByID(taskId int) error {
 		return resumeMp4Task(taskId)
 	case Torrent, Magnet:
 		return resumeTorrentTask(taskId)
+	case Manga, Novel:
+		return resumePagesTask(taskId)
 	}
 	return fmt.Errorf("task %d has unknown media type", taskId)
 }
@@ -746,12 +753,20 @@ func Init() {
 						// the user can resume the download.
 						prog.Status = Paused
 					}
-				case Torrent, Magnet, Mp4:
+				case Torrent, Magnet, Mp4, Manga, Novel:
 					// Non-HLS Converting: verifyTorrentProgress/verifyMp4Progress
 					// already ran above. If the file is still on disk, keep
 					// Converting so the frontend can copy it to the download
 					// folder. If it was missing, verifyTorrentProgress already
 					// marked the task as Failed.
+					// CurrentDownloading is not persisted, so a page task
+					// restored in Converting would hand the frontend an empty
+					// move source; SavePath IS the packaged artifact here.
+					if prog.MediaType == Manga || prog.MediaType == Novel {
+						if st, err := os.Stat(prog.SavePath); err == nil && !st.IsDir() {
+							prog.CurrentDownloading = prog.SavePath
+						}
+					}
 				}
 			} else {
 				// Downloading tasks always fall back to Paused on restart.
@@ -784,6 +799,17 @@ func Init() {
 				url:       d.URL[0],
 				title:     d.Title,
 				pkg:       d.Package,
+			})
+		case Manga, Novel:
+			// The URL list was joined with '|' at submit time.
+			taskParams.Store(id, &PageTaskParam{
+				TaskParam: TaskParam{taskID: id},
+				filePath:  d.SavePath,
+				urls:      strings.Split(strings.Join(d.URL, "|"), "|"),
+				headers:   d.Headers,
+				title:     d.Title,
+				pkg:       d.Package,
+				key:       d.Key,
 			})
 		}
 	}

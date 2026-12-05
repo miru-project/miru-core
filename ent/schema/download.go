@@ -51,10 +51,10 @@ func (Download) Fields() []ent.Field {
 		// (unspecified / hls / mp4 / torrent / magnet); \"unspecified\" is the
 		// default and lets the backend infer the type from the URL.
 		field.Enum("media_type").
-			Values("unspecified", "hls", "mp4", "torrent", "magnet").
+			Values("unspecified", "hls", "mp4", "torrent", "magnet", "manga", "novel").
 			Optional().
 			Default("unspecified").
-			Comment("Media type (hls, mp4, torrent, magnet)"),
+			Comment("Media type for the downloading source"),
 		// Content category used for storage grouping. Stored as an enum string
 		// (unspecified / video / manga / novel); "unspecified" is the default.
 		field.Enum("category").
