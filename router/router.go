@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"net"
 
 	fasthttp_router "github.com/fasthttp/router"
 	"github.com/miru-project/miru-core/config"
@@ -28,19 +29,49 @@ func InitRouter(app *fasthttp_router.Router) {
 		defer errorhandle.RecoverLog("grpc.StartServer")
 		grpc.StartServer()
 	}()
-	startListening(app, config.Global.Address+":"+config.Global.Port)
+	startListening(app)
 
 }
 
-func initProxy(app *fasthttp_router.Router) {
-	app.ANY("/proxy/{path:*}", network.Proxy)
+// startListening serves HTTP on the transport the gRPC side resolved, plus a
+// localhost TCP fallback whenever the primary is a UDS. The frontend's HTTP
+// consumers (the /proxy stream wrapper, /torrent/data) pick the same endpoint
+// shape the gRPC channel uses, and the fallback keeps them alive when a UDS
+// endpoint cannot be opened. Serve blocks on the primary listener.
+func startListening(app *fasthttp_router.Router) {
+	t := grpc.ResolveTransport()
+	endpoint := t.HTTPEndpoint()
+
+	handler := panicGuard(app)
+
+	ln, err := t.Listen(endpoint)
+	if err != nil {
+		errorhandle.PanicF("Can't listen on %q: %s", endpoint, err)
+	}
+	if t.Kind() != grpc.TransportTCP {
+		tcpLn, tcpErr := net.Listen("tcp", "127.0.0.1:"+config.Global.Port)
+		if tcpErr != nil {
+			logger.Println("HTTP TCP fallback unavailable: ", tcpErr)
+		} else {
+			go func() {
+				defer errorhandle.RecoverLog("http.fallback-serve")
+				logger.Println("HTTP TCP fallback started on ", tcpLn.Addr())
+				_ = fasthttp.Serve(tcpLn, handler)
+			}()
+		}
+	}
+
+	logger.Println("HTTP Server started on ", endpoint)
+	if e := fasthttp.Serve(ln, handler); e != nil {
+		errorhandle.PanicF("Can't serve on host %q: %s", endpoint, e)
+	}
 }
-func startListening(app *fasthttp_router.Router, host string) {
-	logger.Println("HTTP Server started on ", host)
-	// Per-request panic recovery: a bad request must not crash the server.
-	// Captured panics are written to the miru_core crash log and answered
-	// with HTTP 500 instead of terminating the process.
-	handler := func(ctx *fasthttp.RequestCtx) {
+
+// panicGuard wraps the router with the per-request recovery: a bad request
+// must not crash the server — captured panics are written to the miru_core
+// crash log and answered with HTTP 500 instead of terminating the process.
+func panicGuard(app *fasthttp_router.Router) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
 		defer func() {
 			if r := recover(); r != nil {
 				errorhandle.LogCrash(
@@ -57,11 +88,11 @@ func startListening(app *fasthttp_router.Router, host string) {
 		}()
 		app.Handler(ctx)
 	}
-	if e := fasthttp.ListenAndServe(host, handler); e != nil {
-		errorhandle.PanicF("Can't listen on host %q: %s", host, e)
-	}
 }
 
+func initProxy(app *fasthttp_router.Router) {
+	app.ANY("/proxy/{path:*}", network.Proxy)
+}
 // WebDavLoginJson defines the structure for WebDAV login requests
 type WebDavLoginJson struct {
 	Host   string `json:"host"`

@@ -121,11 +121,6 @@ func StartServer() {
 		logger.Printf("invalid gRPCPort %q, defaulting to %d", previous, grpcPort)
 		config.Global.GRPCPort = strconv.Itoa(grpcPort)
 	}
-	lis, err := net.Listen("tcp", config.Global.Address+":"+strconv.Itoa(grpcPort))
-	if err != nil {
-		logger.Printf("failed to listen for gRPC: %v", err)
-		return
-	}
 
 	event.SetHelloCacheInvalidator(invalidateHelloCache)
 
@@ -156,7 +151,40 @@ func StartServer() {
 	// Go/Scriggo extension out of the UI until the app was restarted.
 	wireExtensionUpdateCallbacks()
 
-	logger.Printf("gRPC server listening at %v", lis.Addr())
+	// One server, every configured transport. The address selects the primary
+	// endpoint (TCP, a UDS path, or "@name" for the abstract namespace); TCP on
+	// the configured port ALWAYS also listens so a UDS client that fails to
+	// connect — a vendor kernel without abstract sockets, a sandbox denying
+	// them, a stale socket file — can fall back to localhost without a
+	// restart. Serve blocks on the primary listener; the fallback runs in a
+	// goroutine with the same server so either transport reaches every RPC.
+	t := ResolveTransport()
+	endpoint, err := t.GRPCEndpoint()
+	if err != nil {
+		logger.Printf("gRPC endpoint: %v — falling back to TCP", err)
+		endpoint = "127.0.0.1:" + config.Global.GRPCPort
+		t = Transport{kind: TransportTCP, base: "127.0.0.1"}
+	}
+	lis, err := t.Listen(endpoint)
+	if err != nil {
+		logger.Printf("failed to listen for gRPC on %s: %v", endpoint, err)
+		return
+	}
+
+	if t.kind != TransportTCP {
+		tcpLis, tcpErr := net.Listen("tcp", "127.0.0.1:"+config.Global.GRPCPort)
+		if tcpErr != nil {
+			logger.Printf("gRPC TCP fallback unavailable: %v", tcpErr)
+		} else {
+			go func() {
+				defer errorhandle.RecoverLog("grpc.fallback-serve")
+				logger.Printf("gRPC TCP fallback listening at %v", tcpLis.Addr())
+				_ = s.Serve(tcpLis)
+			}()
+		}
+	}
+
+	logger.Printf("gRPC server listening at %s (%s)", t.String(), Name(t.kind))
 	if err := s.Serve(lis); err != nil {
 		errorhandle.PanicF("failed to serve gRPC: %v", err)
 	}

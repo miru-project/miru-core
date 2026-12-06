@@ -23,7 +23,40 @@ type Config struct {
 	Port           string `json:"port"`
 	GRPCPort       string `json:"gRPCPort"`
 	BTDataDir      string `json:"btDataDir"`
+	// Transport selects how the servers listen: "tcp" binds the classic
+	// host:port pair, "unix" binds Unix domain sockets at
+	// <UDSAddress>.grpc/.http (the app-private dir walls them off with DAC
+	// + SELinux — the safer default on Android/Linux), "abstract" binds
+	// Linux abstract-namespace sockets ("@<base>-grpc"/"-http"). Every
+	// non-TCP transport ALSO keeps the TCP listener on Port/GRPCPort as a
+	// fallback, so a UDS that fails to open or connect never leaves the app
+	// without a backend.
+	Transport string `json:"transport"`
+	// UDSAddress is the Unix-socket endpoint base when Transport is not tcp:
+	// filesystem sockets bind <UDSAddress>.grpc and <UDSAddress>.http; the
+	// abstract sockets use the base NAME of UDSAddress. Empty derives
+	// "miru.sock" next to the config.
+	UDSAddress string `json:"udsAddress"`
+	// TransportPriority tells the FRONTEND which endpoint to try first while
+	// both are up: "uds" (default) or "tcp". The backend itself always binds
+	// BOTH (the UDS endpoints and the TCP pair), so this is purely the
+	// client's connect order — a failed first attempt falls back to the
+	// other transport without a config change.
+	TransportPriority string `json:"transportPriority"`
 }
+
+// Transport mode values for the Transport field.
+const (
+	TransportTCP      = "tcp"
+	TransportUnix     = "unix"
+	TransportAbstract = "abstract"
+)
+
+// TransportPriority values for the TransportPriority field.
+const (
+	TransportPriorityUDS = "uds"
+	TransportPriorityTCP = "tcp"
+)
 
 var (
 	// Global is the global configuration instance
@@ -94,6 +127,13 @@ func applyConfigDefaults(cfg *Config) {
 	if cfg.GRPCPort == "" {
 		cfg.GRPCPort = "3001"
 	}
+	// Transport stays EMPTY when absent: on UDS-capable platforms the empty
+	// value means "bind the UDS endpoints (the client's default priority
+	// target) plus the TCP fallback", resolved in pkg/grpc. Forcing "tcp"
+	// here would defeat that default and pin legacy configs to TCP forever.
+	if cfg.TransportPriority == "" {
+		cfg.TransportPriority = TransportPriorityUDS
+	}
 }
 
 // Save saves the current configuration to a file
@@ -119,5 +159,8 @@ func GetDefaultConfig() Config {
 	cfg.Address = "127.0.0.1"
 	cfg.Port = "3000"
 	cfg.GRPCPort = "3001"
+	// Transport deliberately stays empty: pkg/grpc resolves empty to the UDS
+	// shape on Linux/Android and TCP elsewhere.
+	cfg.TransportPriority = TransportPriorityUDS
 	return cfg
 }
