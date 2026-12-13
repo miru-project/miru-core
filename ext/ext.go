@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql" // Required to manually map the "sqlite3" engine name
 	"fmt"
+	"path/filepath"
 
 	errorhandle "github.com/miru-project/miru-core/pkg/errorHandle"
 	log "github.com/miru-project/miru-core/pkg/logger"
@@ -83,9 +84,14 @@ func EntClient() *ent.Client {
 		log.Println("Using SQLite3 database at:", dsn)
 
 		// 3. Open using the standard "sqlite3" dialect name.
-		// Using standard "file://" URI formatting guarantees modernc parses the
-		// parameters correctly so Ent's validation check doesn't trip.
-		drv, err := entsql.Open("sqlite3", fmt.Sprintf("file://%s?cache=shared&_fk=1&_pragma=foreign_keys(1)", dsn))
+		// The DSN must be an SQLite URI: with "file://" everything up to the
+		// '?' is the URI authority, so a Windows path (C:\...\miru.db) lands
+		// there and modernc rejects it with "invalid uri authority" — POSIX
+		// paths never hit this because they start with '/'. "file:" plus a
+		// forward-slash path keeps the authority empty on every platform
+		// (file:/abs/path on POSIX, file:C:/path on Windows).
+		dsn = filepath.ToSlash(dsn)
+		drv, err := entsql.Open("sqlite3", fmt.Sprintf("file:%s?cache=shared&_fk=1&_pragma=foreign_keys(1)", dsn))
 		if err != nil {
 			errorhandle.PanicF("failed opening connection to database: %s", err)
 			return nil
