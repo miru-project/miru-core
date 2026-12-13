@@ -37,8 +37,13 @@ func resetSchedulerState() {
 	fetchPlaylistFunc = fetchPlaylist
 	// Override the real "resume" with a fake that simply registers the task as
 	// running, so the scheduler's running-slot accounting is exercised without
-	// performing any real network downloads.
+	// performing any real network downloads. A REAL task param (seeded by a
+	// test or produced by a fresh submit — submits now start through the
+	// scheduler) must run for real, or the whole download never happens.
 	resumeFunc = func(taskId int) error {
+		if _, ok := taskParams.Load(taskId); ok {
+			return resumeByID(taskId)
+		}
 		tasks.Store(taskId, noopCancel())
 		return nil
 	}

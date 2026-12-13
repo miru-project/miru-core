@@ -276,6 +276,7 @@ func toProtoDownloadProgress(p *download.Progress) *proto.DownloadProgress {
 		Priority:           int32(p.Priority),
 		Url:                sanitizeUTF8(url),
 		Error:              sanitizeUTF8(p.Error),
+		DetailUrl:          sanitizeUTF8(p.DetailUrl),
 	}
 }
 

@@ -77,7 +77,11 @@ func downloadPages(filePath string, urls []string, headers map[string]string, me
 		novel:     mediaType == Novel,
 	}
 	taskParams.Store(taskId, param)
-	startDownloadTask(param, downloadPagesTask)
+
+	// Honour the concurrency cap, the priority queue and the per-detail-entry
+	// slot when first starting: the submit parks as Queued when it may not
+	// run yet, exactly like the torrent engine's submit.
+	enqueueOrStart(taskId)
 
 	return MultipleLinkJson{IsDownloading: true, TaskID: taskId}, nil
 }

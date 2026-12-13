@@ -92,6 +92,9 @@ message DownloadProgress {
   string error = 13;
   // Content category (video / manga / novel) used for storage grouping.
   DownloadCategory category = 14;
+  // The detail entry this task was queued under; the download queue's
+  // series identity (`package|detail_url` groups one detail's entries).
+  string detail_url = 15;
 }
 
 message TorrentStats {

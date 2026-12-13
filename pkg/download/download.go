@@ -226,7 +226,9 @@ func SetMaxConcurrent(n int) {
 	if dbErr := db.SetAppSetting(settingKeyMaxConcurrent, fmt.Sprintf("%d", n)); dbErr != nil {
 		log.Printf("failed to persist maxConcurrent setting: %v", dbErr)
 	}
-	// A larger cap may allow previously queued tasks to start now.
+	// A smaller cap demotes the lowest-priority running task(s) back to the
+	// queue; a larger cap may allow previously queued tasks to start now.
+	demoteToConcurrencyCap()
 	scheduleDownloads()
 }
 
@@ -287,59 +289,173 @@ func resumeByID(taskId int) error {
 	return fmt.Errorf("task %d has unknown media type", taskId)
 }
 
-// enqueueOrStart either launches the task immediately (when a slot is free) or
-// parks it in the Queued state for the scheduler to promote later.
+// enqueueOrStart either launches the task immediately (when a slot is free and
+// its detail entry has no task running) or parks it in the Queued state for
+// the scheduler to promote later. The entry check is what keeps one detail's
+// download entries (A and B registered under the same detail url) to one
+// concurrency slot: the second one waits even when the global cap has room.
 func enqueueOrStart(taskId int) {
 	v, ok := statusMap.Load(taskId)
 	if !ok {
 		return
 	}
 	p := v.(*Progress)
-	if activeRunningCount() < GetMaxConcurrent() {
-		p.Status = Downloading
-		_ = resumeFunc(taskId)
+	running := runningCountsByEntry()
+	if len(running) < GetMaxConcurrent() && running[detailEntryKey(p)] == 0 {
+		startQueuedTask(taskId, p)
 		return
 	}
 	p.Status = Queued
 	p.SyncDB()
 }
 
-// scheduleDownloads promotes the highest-priority Queued tasks until the
-// running count reaches the concurrency cap. It is safe to call from any
-// lifecycle transition (pause/cancel/complete/setting change).
+// scheduleDownloads promotes Queued tasks until the running count reaches the
+// concurrency cap, one task per detail entry at a time: a candidate whose
+// entry already runs is skipped, so a different detail takes the free slot
+// and the skipped task starts when its entry's slot frees up. It is safe to
+// call from any lifecycle transition (pause/cancel/complete/setting change).
 func scheduleDownloads() {
 	schedulerMu.Lock()
 	defer schedulerMu.Unlock()
-	for activeRunningCount() < GetMaxConcurrent() {
-		next := highestPriorityQueued()
+	for {
+		running := runningCountsByEntry()
+		if len(running) >= GetMaxConcurrent() {
+			return
+		}
+		next, _ := nextRunnableQueued(running)
 		if next == 0 {
 			return
 		}
 		v, _ := statusMap.Load(next)
-		p := v.(*Progress)
-		p.Status = Downloading
-		_ = resumeFunc(next)
+		startQueuedTask(next, v.(*Progress))
 	}
 }
 
-// highestPriorityQueued returns the task id of the Queued task with the highest
-// Priority (ties broken by lower task id for determinism). Returns 0 if none.
-func highestPriorityQueued() int {
+// detailEntryKey returns the queue identity of a task: its detail ENTRY
+// (`package|detailUrl`), not the composed title. One detail page can register
+// several download entries (A and B under one detail url, C under another);
+// they all belong to the SAME queue and share one concurrency slot, so two
+// tasks of one detail must never run at once. The empty-detail fallback keeps
+// tasks queued before this field existed runnable — they simply always count
+// as their own entry.
+func detailEntryKey(p *Progress) string {
+	if p.DetailUrl == "" {
+		return fmt.Sprintf("%s|task-%d", p.Package, p.TaskID)
+	}
+	return p.Package + "|" + p.DetailUrl
+}
+
+// runningCountsByEntry counts live tasks (tasks with a running goroutine)
+// per detail entry. len(map) is the total running count, so one pass answers
+// both "is a slot free" and "is this entry's slot busy".
+func runningCountsByEntry() map[string]int {
+	counts := make(map[string]int)
+	tasks.Range(func(k, _ any) bool {
+		if v, ok := statusMap.Load(k.(int)); ok {
+			counts[detailEntryKey(v.(*Progress))]++
+		}
+		return true
+	})
+	return counts
+}
+
+// startQueuedTask marks a task Downloading and launches its goroutine.
+func startQueuedTask(taskId int, p *Progress) {
+	p.Status = Downloading
+	_ = resumeFunc(taskId)
+}
+
+// nextRunnableQueued returns the highest-priority Queued task whose detail
+// entry has no running task (ties broken by lower task id), with its entry
+// key. A blocked head (its entry's slot is busy) is skipped, not fatal: when
+// the running entry finishes, the next scheduleDownloads pass promotes it.
+// Returns 0 when nothing is runnable.
+func nextRunnableQueued(running map[string]int) (int, string) {
 	bestID := 0
 	bestPriority := -1
+	bestKey := ""
 	statusMap.Range(func(k, v any) bool {
 		id := k.(int)
 		p := v.(*Progress)
 		if p.Status != Queued {
 			return true
 		}
+		key := detailEntryKey(p)
+		if running[key] > 0 {
+			return true
+		}
 		if p.Priority > bestPriority || (p.Priority == bestPriority && (bestID == 0 || id < bestID)) {
 			bestPriority = p.Priority
 			bestID = id
+			bestKey = key
 		}
 		return true
 	})
-	return bestID
+	return bestID, bestKey
+}
+
+// demoteToConcurrencyCap parks the excess running tasks back in the Queued
+// state when the cap shrinks below the running count: the lowest-priority
+// task goes first, so the work the user ordered front-most keeps its slots.
+// A demoted task is stopped like a pause but lands in the QUEUE, so the next
+// free slot re-promotes it without a manual resume. Safe to call from any
+// lifecycle transition; callers must hold no scheduler lock.
+func demoteToConcurrencyCap() {
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	for {
+		running := runningCountsByEntry()
+		if len(running) <= GetMaxConcurrent() {
+			return
+		}
+		if victim, ok := lowestPriorityRunning(); ok {
+			requeueRunningTask(victim)
+			continue
+		}
+		return
+	}
+}
+
+// lowestPriorityRunning returns the running task with the lowest scheduler
+// priority — the first demotion victim when the cap shrinks. Ties break to
+// the highest (newest) task id. Returns false when nothing is running.
+func lowestPriorityRunning() (int, bool) {
+	bestID := 0
+	bestPriority := 0
+	found := false
+	tasks.Range(func(k, _ any) bool {
+		id := k.(int)
+		v, ok := statusMap.Load(id)
+		if !ok {
+			return true
+		}
+		p := v.(*Progress)
+		if !found || p.Priority < bestPriority || (p.Priority == bestPriority && id > bestID) {
+			bestID = id
+			bestPriority = p.Priority
+			found = true
+		}
+		return true
+	})
+	return bestID, found
+}
+
+// requeueRunningTask stops a running task and parks it in the Queued state.
+// Callers hold schedulerMu, so the goroutine's deferred scheduleDownloads()
+// cannot re-promote the victim before this returns: by then the running
+// count is already back at the cap.
+func requeueRunningTask(taskId int) {
+	if cancelFunc, ok := tasks.Load(taskId); ok {
+		cancelFunc.(context.CancelFunc)()
+		tasks.Delete(taskId)
+	}
+	v, ok := statusMap.Load(taskId)
+	if !ok {
+		return
+	}
+	p := v.(*Progress)
+	p.Status = Queued
+	p.SyncDB()
 }
 
 // SetPriority updates a task's scheduler priority and re-runs the scheduler so
@@ -455,26 +571,40 @@ func removeTaskFromDB(taskId int) {
 }
 
 func PauseTask(taskId int) error {
+	v, ok := statusMap.Load(taskId)
+	if !ok {
+		return fmt.Errorf("task %d not found", taskId)
+	}
+	p := v.(*Progress)
 	if cancelFunc, ok := tasks.Load(taskId); ok {
 		cancelFunc.(context.CancelFunc)()
 		tasks.Delete(taskId)
-		v, _ := statusMap.Load(taskId)
-		p := v.(*Progress)
 		p.Status = Paused
 		p.SyncDB()
 
 		scheduleDownloads()
 		return nil
 	}
-
-	return fmt.Errorf("task %d not found", taskId)
+	// Already stopped — a paused/queued entry has no goroutine to cancel.
+	// The pause is DONE, not failed: the frontend pauses entries its state
+	// still shows as running (a cap change demotes one, a finished HLS
+	// conversion drops its goroutine), and an error there reports failure
+	// for work that is already held.
+	if p.Status != Paused {
+		p.Status = Paused
+		p.SyncDB()
+	}
+	return nil
 }
 
 func ResumeTask(taskId int) error {
 	// Resume the task if it exists. Routing through the scheduler keeps the
 	// concurrency cap honoured: a resumed task may be re-queued if at capacity.
 	if _, ok := tasks.Load(taskId); ok {
-		return fmt.Errorf("task %d already running", taskId)
+		// Already running: nothing to do, and not an error — the frontend
+		// re-asserts its queue on every cap change and would otherwise
+		// toast a failure for work that is transferring right now.
+		return nil
 	}
 	if _, ok := statusMap.Load(taskId); !ok {
 		return fmt.Errorf("task %d not found", taskId)
@@ -722,6 +852,11 @@ func Init() {
 			// restart came back as `unspecified` and vanished from the mobile
 			// Video/Manga/Novel tabs (only "All Downloads" still listed them).
 			Category: Category(d.Category),
+			// DetailUrl was not restored either, so a restarted task lost its
+			// queue identity: the scheduler could not tell it belonged to the
+			// same detail entry as its siblings, and the first SyncDB wiped the
+			// persisted detail_url column empty.
+			DetailUrl: d.DetailUrl,
 		}
 		statusMap.Store(id, prog)
 
@@ -768,10 +903,18 @@ func Init() {
 						}
 					}
 				}
-			} else {
-				// Downloading tasks always fall back to Paused on restart.
-				prog.Status = Paused
 			}
+		}
+
+		// An app launch starts NOTHING: every restored entry comes back
+		// HELD. The frontend is the brain and starts what the user asks
+		// for (a cap change, a row's play control) — until then
+		// everything waits. Downloading (interrupted mid-transfer) and
+		// Queued (parked) both come back as Paused, so the scheduler pass
+		// below never promotes anything on its own. Converting survives:
+		// it drives no transfer, the frontend re-runs it on connect.
+		if prog.Status == Downloading || prog.Status == Queued {
+			prog.Status = Paused
 		}
 
 		// Reconstruct TaskParam

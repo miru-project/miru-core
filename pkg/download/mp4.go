@@ -31,7 +31,7 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 		Total:     0,
 		Status:    Downloading,
 		MediaType: Mp4,
-		Category: category,
+		Category:  category,
 		TaskID:    taskId,
 		Title:     title,
 		Package:   pkg,
@@ -55,8 +55,11 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 		key:           key,
 	}
 	taskParams.Store(taskId, mp4Param)
-	startDownloadTask(mp4Param, downloadMp4Task)
 
+	// Honour the concurrency cap, the priority queue and the per-detail-entry
+	// slot when first starting: the submit parks as Queued when it may not
+	// run yet, exactly like the torrent engine's submit.
+	enqueueOrStart(taskId)
 	return MultipleLinkJson{IsDownloading: true, TaskID: taskId}, nil
 }
 
@@ -90,8 +93,14 @@ func (t *Mp4TaskParam) readAndSavePartial(res *fasthttp.Response) ([]byte, error
 		}
 	}
 
-	// Update the status
-	v, _ := statusMap.Load(taskId)
+	// Update the status. A cancel removes the entry from statusMap while this
+	// callback is in flight (the test suite SIGSEGV'd here under load: a nil
+	// interface deref), so a gone task means the caller just stops — the task
+	// no longer exists to record progress for.
+	v, ok := statusMap.Load(taskId)
+	if !ok {
+		return nil, nil
+	}
 	p := v.(*Progress)
 	p.Progrss = int(t.startingPoint)
 	p.Total = int(totalBytes)
@@ -124,8 +133,13 @@ func (t *Mp4TaskParam) readAndSavePartial(res *fasthttp.Response) ([]byte, error
 	for {
 		select {
 		case <-ctx.Done():
-			p.Status = Canceled
-			p.SyncDB()
+			// Same race as the entry guard above: the task may have been
+			// cancelled and reaped before this goroutine observed the
+			// context. Nothing to record then — the task is gone.
+			if p, ok := statusMap.Load(taskId); ok {
+				p.(*Progress).Status = Canceled
+				p.(*Progress).SyncDB()
+			}
 			log.Printf("Mp4 download task %d canceled", taskId)
 			return nil, nil
 		default:
@@ -137,20 +151,26 @@ func (t *Mp4TaskParam) readAndSavePartial(res *fasthttp.Response) ([]byte, error
 					return nil, writeErr
 				}
 				downloadedBytes += int64(n)
-				p.Progrss = int(downloadedBytes)
-				p.SyncDB()
+				if p, ok := statusMap.Load(taskId); ok {
+					p.(*Progress).Progrss = int(downloadedBytes)
+					p.(*Progress).SyncDB()
+				}
 				// log.Printf("\rDownloading... %d%% complete", 100*downloadedBytes/totalBytes)
 			}
 
 			if err == io.EOF {
-				p.Status = Converting
-				p.SyncDB()
+				if p, ok := statusMap.Load(taskId); ok {
+					p.(*Progress).Status = Converting
+					p.(*Progress).SyncDB()
+				}
 				return nil, nil
 			}
 
 			if err != nil {
-				p.Status = Failed
-				p.SyncDB()
+				if p, ok := statusMap.Load(taskId); ok {
+					p.(*Progress).Status = Failed
+					p.(*Progress).SyncDB()
+				}
 				return nil, err
 			}
 

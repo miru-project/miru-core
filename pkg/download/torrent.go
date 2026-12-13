@@ -13,6 +13,19 @@ import (
 	miruTorrent "github.com/miru-project/miru-core/pkg/torrent"
 )
 
+// torrentProgress loads the task's live Progress record. A cancel removes
+// the entry from statusMap while this goroutine is still inside its read
+// loop (the test suite panics here under load: "interface conversion: nil,
+// not *Progress"), and a nil deref would take the whole core process down —
+// so a gone task reports a nil and every caller just stops quietly.
+func torrentProgress(taskId int) *Progress {
+	v, ok := statusMap.Load(taskId)
+	if !ok {
+		return nil
+	}
+	return v.(*Progress)
+}
+
 // add torrent to torrent client -> start torrent download -> download torrent like mp4
 func downloadTorrent(filePath string, url string, header map[string]string, mediaType string, title string, pkg string, key string, detailUrl string, watchUrl string, category Category) (MultipleLinkJson, error) {
 	var t *torrent.Torrent
@@ -56,7 +69,7 @@ func downloadTorrent(filePath string, url string, header map[string]string, medi
 		Total:     int(maxSize),
 		Status:    Downloading,
 		MediaType: mt,
-		Category: category,
+		Category:  category,
 		TaskID:    taskId,
 		Title:     title,
 		Package:   pkg,
@@ -97,22 +110,22 @@ func (param *TorrentTaskParam) readAndSavePartial(ctx context.Context) {
 	// Ensure directory exists and open file
 	if err := os.MkdirAll(filepath.Dir(param.filePath), 0755); err != nil {
 		logger.Println("Error creating directory:", err)
-		v, _ := statusMap.Load(taskId)
-		p := v.(*Progress)
-		p.Error = fmt.Sprintf("Failed to create directory: %v", err)
-		p.Status = Failed
-		p.SyncDB()
+		if p := torrentProgress(taskId); p != nil {
+			p.Error = fmt.Sprintf("Failed to create directory: %v", err)
+			p.Status = Failed
+			p.SyncDB()
+		}
 		return
 	}
 
 	file, err := os.OpenFile(param.filePath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
 	if err != nil {
 		logger.Println("Error opening file:", err)
-		v, _ := statusMap.Load(taskId)
-		p := v.(*Progress)
-		p.Error = fmt.Sprintf("Failed to open file: %v", err)
-		p.Status = Failed
-		p.SyncDB()
+		if p := torrentProgress(taskId); p != nil {
+			p.Error = fmt.Sprintf("Failed to open file: %v", err)
+			p.Status = Failed
+			p.SyncDB()
+		}
 		return
 	}
 	defer file.Close()
@@ -123,54 +136,68 @@ func (param *TorrentTaskParam) readAndSavePartial(ctx context.Context) {
 	if currentSize > 0 {
 		if _, err := reader.Seek(currentSize, io.SeekStart); err != nil {
 			logger.Println("Error seeking torrent:", err)
-			v, _ := statusMap.Load(taskId)
-			p := v.(*Progress)
-			p.Error = fmt.Sprintf("Failed to seek torrent reader: %v", err)
-			p.Status = Failed
-			p.SyncDB()
+			if p := torrentProgress(taskId); p != nil {
+				p.Error = fmt.Sprintf("Failed to seek torrent reader: %v", err)
+				p.Status = Failed
+				p.SyncDB()
+			}
 			return
 		}
-		v, _ := statusMap.Load(taskId)
-		p := v.(*Progress)
-		p.Progrss = int(currentSize)
-		p.SyncDB()
+		if p := torrentProgress(taskId); p != nil {
+			p.Progrss = int(currentSize)
+			p.SyncDB()
+		}
 	}
 
-	v, _ := statusMap.Load(taskId)
-	p := v.(*Progress)
+	p := torrentProgress(taskId)
+	if p == nil {
+		// Cancelled before the first chunk: the task is gone, nothing to
+		// stream into.
+		return
+	}
 	p.CurrentDownloading = param.filePath
 
 	buf := make([]byte, 1024*1024) // 1MB buffer
 	for {
 		select {
 		case <-ctx.Done():
-			p.Status = Canceled
-			p.SyncDB()
+			if p := torrentProgress(taskId); p != nil {
+				p.Status = Canceled
+				p.SyncDB()
+			}
 			return
 		default:
 			n, err := reader.Read(buf)
 			if n > 0 {
 				if _, wErr := file.Write(buf[:n]); wErr != nil {
 					logger.Println("Write error:", wErr)
-					p.Error = fmt.Sprintf("Write error: %v", wErr)
-					p.Status = Failed
-					p.SyncDB()
+					if p := torrentProgress(taskId); p != nil {
+						p.Error = fmt.Sprintf("Write error: %v", wErr)
+						p.Status = Failed
+						p.SyncDB()
+					}
 					return
 				}
-				p.Progrss += n
-				p.SyncDB()
+				if p := torrentProgress(taskId); p != nil {
+					p.Progrss += n
+					p.SyncDB()
+				}
 			}
 			if err == io.EOF {
-				p.Status = Converting
-				p.SyncDB()
+				if p := torrentProgress(taskId); p != nil {
+					p.Status = Converting
+					p.SyncDB()
+				}
 				miruTorrent.DeleteTorrent(param.key, true)
 				return
 			}
 			if err != nil {
 				logger.Println("Read torrent error:", err)
-				p.Error = fmt.Sprintf("Read torrent error: %v", err)
-				p.Status = Failed
-				p.SyncDB()
+				if p := torrentProgress(taskId); p != nil {
+					p.Error = fmt.Sprintf("Read torrent error: %v", err)
+					p.Status = Failed
+					p.SyncDB()
+				}
 				return
 			}
 		}

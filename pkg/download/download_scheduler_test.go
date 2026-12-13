@@ -1,6 +1,7 @@
 package download
 
 import (
+	"context"
 	"testing"
 )
 
@@ -17,15 +18,16 @@ func TestActiveRunningCount(t *testing.T) {
 	}
 }
 
-// TestHighestPriorityQueued picks the queued task with the greatest priority.
-func TestHighestPriorityQueued(t *testing.T) {
+// TestNextRunnableQueued picks the queued task with the greatest priority
+// among the entries that have no running task (ties -> lower id wins).
+func TestNextRunnableQueued(t *testing.T) {
 	resetSchedulerState()
 	statusMap.Store(1, &Progress{TaskID: 1, Status: Queued, Priority: 5})
 	statusMap.Store(2, &Progress{TaskID: 2, Status: Queued, Priority: 9})
 	statusMap.Store(3, &Progress{TaskID: 3, Status: Queued, Priority: 9}) // tie -> lower id wins
 	statusMap.Store(4, &Progress{TaskID: 4, Status: Paused})              // not queued
 
-	if id := highestPriorityQueued(); id != 2 {
+	if id, _ := nextRunnableQueued(map[string]int{}); id != 2 {
 		t.Fatalf("expected task 2 (priority 9, lower id on tie), got %d", id)
 	}
 
@@ -34,8 +36,27 @@ func TestHighestPriorityQueued(t *testing.T) {
 		v.(*Progress).Status = Paused
 		return true
 	})
-	if id := highestPriorityQueued(); id != 0 {
+	if id, _ := nextRunnableQueued(map[string]int{}); id != 0 {
 		t.Fatalf("expected 0 when nothing queued, got %d", id)
+	}
+}
+
+// TestNextRunnableQueuedSkipsBusyEntry verifies a candidate whose detail
+// entry already runs is skipped in favour of a lower-priority runnable one.
+func TestNextRunnableQueuedSkipsBusyEntry(t *testing.T) {
+	resetSchedulerState()
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Queued, Priority: 9, Package: "p", DetailUrl: "d1"})
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Queued, Priority: 1, Package: "p", DetailUrl: "d2"})
+
+	// d1's slot is busy: the high-priority head is skipped, d2 wins.
+	id, _ := nextRunnableQueued(map[string]int{"p|d1": 1})
+	if id != 2 {
+		t.Fatalf("expected task 2 when task 1's entry is busy, got %d", id)
+	}
+
+	// d1's slot free again: the head wins.
+	if id, _ := nextRunnableQueued(map[string]int{}); id != 1 {
+		t.Fatalf("expected task 1 when d1 is free, got %d", id)
 	}
 }
 
@@ -62,7 +83,7 @@ func TestConcurrencyCapQueuesWhenFull(t *testing.T) {
 }
 
 // TestSchedulerPromotesByPriority verifies a freed slot promotes the highest
-// priority queued task (and only up to the cap).
+// priority runnable queued task (and only up to the cap).
 func TestSchedulerPromotesByPriority(t *testing.T) {
 	resetSchedulerState()
 	maxConcurrent = 1
@@ -89,6 +110,92 @@ func TestSchedulerPromotesByPriority(t *testing.T) {
 	}
 	if activeRunningCount() != 1 {
 		t.Fatalf("expected exactly 1 running after promotion, got %d", activeRunningCount())
+	}
+}
+
+// TestEnqueueParksSecondTaskOfSameDetail is the A/B half of the reported
+// scenario: A and B are download entries registered under the SAME detail
+// url, C under another. A starts; B — though the global cap has room — must
+// park, so the second slot stays free for C's detail.
+func TestEnqueueParksSecondTaskOfSameDetail(t *testing.T) {
+	resetSchedulerState()
+	maxConcurrent = 3
+
+	// A running.
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "detail-1"})
+	tasks.Store(1, noopCancel())
+
+	// B submitted under the SAME detail url.
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "detail-1"})
+	enqueueOrStart(2)
+
+	v2, _ := statusMap.Load(2)
+	if v2.(*Progress).Status != Queued {
+		t.Fatalf("expected task 2 (same detail as running task 1) to be Queued, got %s", v2.(*Progress).Status)
+	}
+	if activeRunningCount() != 1 {
+		t.Fatalf("expected 1 running slot occupied, got %d", activeRunningCount())
+	}
+
+	// C submitted under ANOTHER detail url takes the second slot.
+	statusMap.Store(3, &Progress{TaskID: 3, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "detail-2"})
+	enqueueOrStart(3)
+
+	v3, _ := statusMap.Load(3)
+	if v3.(*Progress).Status != Downloading {
+		t.Fatalf("expected task 3 (different detail) to start, got %s", v3.(*Progress).Status)
+	}
+	if activeRunningCount() != 2 {
+		t.Fatalf("expected 2 running slots occupied, got %d", activeRunningCount())
+	}
+}
+
+// TestSchedulerPromotesSiblingAfterEntryFrees is the release half: when A
+// finishes, B (parked under the same detail url) is promoted on the next
+// scheduler pass.
+func TestSchedulerPromotesSiblingAfterEntryFrees(t *testing.T) {
+	resetSchedulerState()
+	maxConcurrent = 3
+
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "detail-1"})
+	tasks.Store(1, noopCancel())
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Queued, Priority: 5, MediaType: Mp4, Package: "p", DetailUrl: "detail-1"})
+	statusMap.Store(3, &Progress{TaskID: 3, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "detail-2"})
+	tasks.Store(3, noopCancel())
+
+	// A (task 1) finishes: its goroutine and slot go away.
+	tasks.Delete(1)
+	scheduleDownloads()
+
+	v2, _ := statusMap.Load(2)
+	if v2.(*Progress).Status != Downloading {
+		t.Fatalf("expected task 2 promoted after its entry's slot freed, got %s", v2.(*Progress).Status)
+	}
+}
+
+// TestSchedulerSkipsBlockedHeadForOtherDetail covers the queue-shaped case:
+// a blocked head must not stop lower-priority tasks of OTHER entries from
+// using a free slot.
+func TestSchedulerSkipsBlockedHeadForOtherDetail(t *testing.T) {
+	resetSchedulerState()
+	maxConcurrent = 2
+
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Downloading, MediaType: Mp4, Package: "p", DetailUrl: "d1"})
+	tasks.Store(1, noopCancel())
+	// High-priority head blocked by d1's running task, plus a runnable task
+	// of another entry.
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Queued, Priority: 9, MediaType: Mp4, Package: "p", DetailUrl: "d1"})
+	statusMap.Store(3, &Progress{TaskID: 3, Status: Queued, Priority: 1, MediaType: Mp4, Package: "p", DetailUrl: "d2"})
+
+	scheduleDownloads()
+
+	v3, _ := statusMap.Load(3)
+	if v3.(*Progress).Status != Downloading {
+		t.Fatalf("expected task 3 (other entry) to take the free slot, got %s", v3.(*Progress).Status)
+	}
+	v2, _ := statusMap.Load(2)
+	if v2.(*Progress).Status != Queued {
+		t.Fatalf("expected blocked head 2 to stay Queued, got %s", v2.(*Progress).Status)
 	}
 }
 
@@ -138,6 +245,139 @@ func TestSetPriorityUpdatesAndReschedules(t *testing.T) {
 	}
 	if v2.(*Progress).Priority != 100 {
 		t.Fatalf("expected priority 100, got %d", v2.(*Progress).Priority)
+	}
+}
+
+// TestCapShrinkDemotesLowestPriority parks the excess running task back in
+// the queue when the cap drops below the running count — the lowest-priority
+// task first — and never re-promotes it on the same pass.
+func TestCapShrinkDemotesLowestPriority(t *testing.T) {
+	resetSchedulerState()
+	canceled := map[int]bool{}
+	trackCancel := func(id int) context.CancelFunc {
+		return func() { canceled[id] = true }
+	}
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Downloading, MediaType: Mp4, Priority: 10, Package: "p", DetailUrl: "d1"})
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Downloading, MediaType: Mp4, Priority: 9, Package: "p", DetailUrl: "d2"})
+	statusMap.Store(3, &Progress{TaskID: 3, Status: Downloading, MediaType: Mp4, Priority: 1, Package: "p", DetailUrl: "d3"})
+	statusMap.Store(4, &Progress{TaskID: 4, Status: Queued, Priority: 5, MediaType: Mp4, Package: "p", DetailUrl: "d4"})
+	for _, id := range []int{1, 2, 3} {
+		tasks.Store(id, trackCancel(id))
+	}
+	maxConcurrent = 4
+
+	// Cap matches the running count: nothing to demote.
+	demoteToConcurrencyCap()
+	if activeRunningCount() != 3 {
+		t.Fatalf("expected 3 still running, got %d", activeRunningCount())
+	}
+
+	// 4 -> 2: task 3 (lowest priority) yields its slot.
+	maxConcurrent = 2
+	demoteToConcurrencyCap()
+	if !canceled[3] {
+		t.Fatal("expected task 3's goroutine to be cancelled")
+	}
+	v3, _ := statusMap.Load(3)
+	if v3.(*Progress).Status != Queued {
+		t.Fatalf("expected task 3 Queued (back in the queue), got %s", v3.(*Progress).Status)
+	}
+	for _, id := range []int{1, 2} {
+		if _, running := tasks.Load(id); !running {
+			t.Fatalf("expected task %d (higher priority) to keep running", id)
+		}
+	}
+	if canceled[1] || canceled[2] {
+		t.Fatal("a higher-priority task was demoted")
+	}
+	// The queued task must NOT sneak into the freed slot on the same pass.
+	v4, _ := statusMap.Load(4)
+	if v4.(*Progress).Status != Queued {
+		t.Fatalf("expected task 4 to stay Queued while at cap, got %s", v4.(*Progress).Status)
+	}
+
+	// 2 -> 1: the next victim is the next-lowest priority (task 2).
+	maxConcurrent = 1
+	demoteToConcurrencyCap()
+	v2, _ := statusMap.Load(2)
+	if v2.(*Progress).Status != Queued {
+		t.Fatalf("expected task 2 Queued on the second shrink, got %s", v2.(*Progress).Status)
+	}
+	if activeRunningCount() != 1 {
+		t.Fatalf("expected 1 running slot, got %d", activeRunningCount())
+	}
+
+	// Cap back up to 3 with task 1 still running: promotion respects
+	// priority, so task 2 (9) and task 4 (5) take the two free slots and the
+	// demoted task 3 (1) — the lowest priority — stays queued.
+	maxConcurrent = 3
+	scheduleDownloads()
+	for _, tc := range []struct {
+		id   int
+		want Status
+	}{{2, Downloading}, {4, Downloading}, {3, Queued}} {
+		v, _ := statusMap.Load(tc.id)
+		if v.(*Progress).Status != tc.want {
+			t.Fatalf("expected task %d %s after the cap raised, got %s", tc.id, tc.want, v.(*Progress).Status)
+		}
+	}
+}
+
+// TestPauseTaskIsIdempotent covers the pause of an entry the backend
+// already holds: a Converting task lost its goroutine (FFmpeg runs on the
+// frontend), a demoted entry was requeued, and the frontend's view still
+// shows both as running. Pausing them must be a no-op success, not a
+// "task not found" error — that error is what produced the giant toast.
+func TestPauseTaskIsIdempotent(t *testing.T) {
+	resetSchedulerState()
+
+	// A task with no goroutine (Converting/Paused/Queued all lose theirs).
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Converting, MediaType: Mp4})
+	if err := PauseTask(1); err != nil {
+		t.Fatalf("pausing an already-held task must not error, got %v", err)
+	}
+	v, _ := statusMap.Load(1)
+	if v.(*Progress).Status != Paused {
+		t.Fatalf("expected the held task marked Paused, got %s", v.(*Progress).Status)
+	}
+
+	// An unknown task is still a genuine error.
+	if err := PauseTask(999); err == nil {
+		t.Fatal("expected an error for an unknown task")
+	}
+
+	// A running task really stops.
+	statusMap.Store(2, &Progress{TaskID: 2, Status: Downloading, MediaType: Mp4})
+	canceled := false
+	var stop context.CancelFunc = func() { canceled = true }
+	tasks.Store(2, stop)
+	if err := PauseTask(2); err != nil {
+		t.Fatalf("pausing a running task failed: %v", err)
+	}
+	if !canceled {
+		t.Fatal("expected the running task's goroutine to be cancelled")
+	}
+	if _, running := tasks.Load(2); running {
+		t.Fatal("expected the task removed from the running set")
+	}
+}
+
+// TestResumeTaskIsIdempotent pins the mirror: resuming an entry that is
+// already transferring succeeds instead of erroring, because the frontend
+// re-asserts its whole queue on every cap change.
+func TestResumeTaskIsIdempotent(t *testing.T) {
+	resetSchedulerState()
+	statusMap.Store(1, &Progress{TaskID: 1, Status: Downloading, MediaType: Mp4})
+	tasks.Store(1, noopCancel())
+
+	if err := ResumeTask(1); err != nil {
+		t.Fatalf("resuming an already-running task must not error, got %v", err)
+	}
+	// Still exactly one goroutine — no duplicate start.
+	count := 0
+	tasks.Range(func(_, _ any) bool { count++; return true })
+	if count != 1 {
+		t.Fatalf("expected 1 running task, got %d", count)
 	}
 }
 
