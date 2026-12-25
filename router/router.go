@@ -22,6 +22,7 @@ func InitRouter(app *fasthttp_router.Router) {
 
 	initWebDavRouter(app)
 	initAnilistRouter(app)
+	initTMDBRouter(app)
 	initTorrentRouter(app)
 	initProxy(app)
 	// Guard the gRPC server: a panic here must not take down the process.
