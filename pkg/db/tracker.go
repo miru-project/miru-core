@@ -9,137 +9,147 @@ import (
 	"github.com/miru-project/miru-core/ext"
 )
 
-// UpsertTracker creates or updates a tracker.
+// UpsertTracker creates or updates a tracker and links it to the detail. A
+// detail has one per provider: a link to another title there is replaced.
 func UpsertTracker(detailUrl string, pkg string, t *ent.Tracker) (*ent.Tracker, error) {
-	client := ext.EntClient()
+	ctx := context.Background()
+	tx, err := ext.EntClient().Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := upsertTracker(ctx, tx.Client(), detailUrl, pkg, t)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return saved.Unwrap(), nil
+}
 
-	// Get Detail
-	d, err := client.Detail.Query().Where(detail.Package(pkg), detail.DetailUrl(detailUrl)).Only(context.Background())
+func upsertTracker(ctx context.Context, client *ent.Client, detailUrl string, pkg string, t *ent.Tracker) (*ent.Tracker, error) {
+	d, err := client.Detail.Query().Where(detail.Package(pkg), detail.DetailUrl(detailUrl)).Only(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	// Try to find existing tracker by tracker_id and provider
-	existing, _ := client.Tracker.Query().
+	others, err := client.Tracker.Query().
+		Where(
+			tracker.ProviderEQ(t.Provider),
+			tracker.TrackerIDNEQ(t.TrackerID),
+			tracker.HasDetailsWith(detail.ID(d.ID)),
+		).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range others {
+		if err := unlinkTracker(ctx, client, d, other); err != nil {
+			return nil, err
+		}
+	}
+
+	saved, err := client.Tracker.Query().
 		Where(
 			tracker.TrackerID(t.TrackerID),
 			tracker.ProviderEQ(t.Provider),
-		).Only(context.Background())
-
-	if existing != nil {
-		// Update tracker info
-		updated, err := client.Tracker.UpdateOne(existing).
+		).Only(ctx)
+	if err != nil && !ent.IsNotFound(err) {
+		return nil, err
+	}
+	if saved == nil {
+		saved, err = client.Tracker.Create().
+			SetTrackerID(t.TrackerID).
+			SetProvider(t.Provider).
 			SetStatus(t.Status).
 			SetProgress(t.Progress).
-			SetNillableScore(t.Score).
+			SetNillableScoreExact(t.ScoreExact).
+			SetLists(t.Lists).
 			SetNillableStartDate(t.StartDate).
 			SetNillableFinishDate(t.FinishDate).
 			SetNillableTotalProgress(t.TotalProgress).
-			Save(context.Background())
-		if err != nil {
-			return nil, err
+			Save(ctx)
+	} else {
+		update := client.Tracker.UpdateOne(saved).
+			SetStatus(t.Status).
+			SetProgress(t.Progress).
+			SetLists(t.Lists).
+			// Replaced by the exact one, or taken back
+			ClearScore().
+			SetNillableStartDate(t.StartDate).
+			SetNillableFinishDate(t.FinishDate).
+			SetNillableTotalProgress(t.TotalProgress)
+		if t.ScoreExact == nil {
+			update.ClearScoreExact()
+		} else {
+			update.SetScoreExact(*t.ScoreExact)
 		}
-
-		// Update TrackIds map and ensure it's linked
-		trackIds := d.TrackIds
-		if trackIds == nil {
-			trackIds = make(map[string]string)
-		}
-		trackIds[string(updated.Provider)] = updated.TrackerID
-
-		err = client.Detail.UpdateOne(d).
-			AddTrackers(updated).
-			SetTrackIds(trackIds).
-			Exec(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		return updated, nil
+		saved, err = update.Save(ctx)
 	}
-
-	// Create and link
-	res, err := client.Tracker.Create().
-		AddDetails(d).
-		SetTrackerID(t.TrackerID).
-		SetProvider(t.Provider).
-		SetStatus(t.Status).
-		SetProgress(t.Progress).
-		SetNillableScore(t.Score).
-		SetNillableStartDate(t.StartDate).
-		SetNillableFinishDate(t.FinishDate).
-		SetNillableTotalProgress(t.TotalProgress).
-		Save(context.Background())
-
 	if err != nil {
 		return nil, err
 	}
 
-	// Update TrackIds map on detail
+	linked, err := saved.QueryDetails().Where(detail.ID(d.ID)).Exist(ctx)
+	if err != nil {
+		return nil, err
+	}
 	trackIds := d.TrackIds
 	if trackIds == nil {
 		trackIds = make(map[string]string)
 	}
-	trackIds[string(res.Provider)] = res.TrackerID
-	client.Detail.UpdateOne(d).
-		SetTrackIds(trackIds).
-		Exec(context.Background())
+	trackIds[string(saved.Provider)] = saved.TrackerID
+	update := client.Detail.UpdateOne(d).SetTrackIds(trackIds)
+	if !linked {
+		update.AddTrackers(saved)
+	}
+	return saved, update.Exec(ctx)
+}
 
-	return res, nil
+// unlinkTracker takes t off d, and deletes it when no detail is left.
+func unlinkTracker(ctx context.Context, client *ent.Client, d *ent.Detail, t *ent.Tracker) error {
+	if err := client.Tracker.UpdateOne(t).RemoveDetails(d).Exec(ctx); err != nil {
+		return err
+	}
+	used, err := client.Detail.Query().
+		Where(detail.HasTrackersWith(tracker.ID(t.ID))).
+		Exist(ctx)
+	if err != nil || used {
+		return err
+	}
+	return client.Tracker.DeleteOne(t).Exec(ctx)
 }
 
 // DeleteTracker (Unlink) removes a tracker relationship.
 // If no more details are connected to the tracker, it deletes the tracker record.
 func DeleteTracker(detailUrl string, pkg string, provider string) error {
 	client := ext.EntClient()
+	ctx := context.Background()
 
-	d, err := client.Detail.Query().Where(detail.Package(pkg), detail.DetailUrl(detailUrl)).Only(context.Background())
+	d, err := client.Detail.Query().Where(detail.Package(pkg), detail.DetailUrl(detailUrl)).Only(ctx)
 	if err != nil {
 		return err
 	}
 
-	// Find the tracker for this detail and provider
-	t, err := client.Tracker.Query().
+	// More than one: links from before UpsertTracker replaced them
+	linked, err := client.Tracker.Query().
 		Where(
 			tracker.ProviderEQ(tracker.Provider(provider)),
 			tracker.HasDetailsWith(detail.ID(d.ID)),
-		).Only(context.Background())
+		).All(ctx)
 	if err != nil {
-		if ent.IsNotFound(err) {
-			return nil
+		return err
+	}
+	for _, t := range linked {
+		if err := unlinkTracker(ctx, client, d, t); err != nil {
+			return err
 		}
-		return err
 	}
 
-	// Remove relationship
-	err = client.Tracker.UpdateOne(t).
-		RemoveDetails(d).
-		Exec(context.Background())
-	if err != nil {
-		return err
+	if _, ok := d.TrackIds[provider]; ok {
+		delete(d.TrackIds, provider)
+		return client.Detail.UpdateOne(d).SetTrackIds(d.TrackIds).Exec(ctx)
 	}
-
-	// Remove from TrackIds map on detail
-	trackIds := d.TrackIds
-	if trackIds != nil {
-		delete(trackIds, provider)
-		client.Detail.UpdateOne(d).
-			SetTrackIds(trackIds).
-			Exec(context.Background())
-	}
-
-	// Check if any details are still connected
-	count, err := client.Detail.Query().
-		Where(detail.HasTrackersWith(tracker.ID(t.ID))).
-		Count(context.Background())
-	if err != nil {
-		return err
-	}
-
-	if count == 0 {
-		// Last one, delete tracker
-		return client.Tracker.DeleteOne(t).Exec(context.Background())
-	}
-
 	return nil
 }
 

@@ -22,6 +22,10 @@ const (
 	FieldStatus = "status"
 	// FieldScore holds the string denoting the score field in the database.
 	FieldScore = "score"
+	// FieldScoreExact holds the string denoting the score_exact field in the database.
+	FieldScoreExact = "score_exact"
+	// FieldLists holds the string denoting the lists field in the database.
+	FieldLists = "lists"
 	// FieldProgress holds the string denoting the progress field in the database.
 	FieldProgress = "progress"
 	// FieldTotalProgress holds the string denoting the total_progress field in the database.
@@ -48,6 +52,8 @@ var Columns = []string{
 	FieldProvider,
 	FieldStatus,
 	FieldScore,
+	FieldScoreExact,
+	FieldLists,
 	FieldProgress,
 	FieldTotalProgress,
 	FieldStartDate,
@@ -73,8 +79,6 @@ func ValidColumn(column string) bool {
 var (
 	// TrackerIDValidator is a validator for the "tracker_id" field. It is called by the builders before save.
 	TrackerIDValidator func(string) error
-	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
-	StatusValidator func(string) error
 )
 
 // Provider defines the type for the "provider" enum field.
@@ -82,10 +86,8 @@ type Provider string
 
 // Provider values.
 const (
-	ProviderAnilist     Provider = "anilist"
-	ProviderMyanimelist Provider = "myanimelist"
-	ProviderKitsu       Provider = "kitsu"
-	ProviderTmdb        Provider = "tmdb"
+	ProviderAnilist Provider = "anilist"
+	ProviderTmdb    Provider = "tmdb"
 )
 
 func (pr Provider) String() string {
@@ -95,7 +97,7 @@ func (pr Provider) String() string {
 // ProviderValidator is a validator for the "provider" field enum values. It is called by the builders before save.
 func ProviderValidator(pr Provider) error {
 	switch pr {
-	case ProviderAnilist, ProviderMyanimelist, ProviderKitsu, ProviderTmdb:
+	case ProviderAnilist, ProviderTmdb:
 		return nil
 	default:
 		return fmt.Errorf("tracker: invalid enum value for provider field: %q", pr)
@@ -128,6 +130,11 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByScore orders the results by the score field.
 func ByScore(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldScore, opts...).ToFunc()
+}
+
+// ByScoreExact orders the results by the score_exact field.
+func ByScoreExact(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScoreExact, opts...).ToFunc()
 }
 
 // ByProgress orders the results by the progress field.

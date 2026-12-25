@@ -147,15 +147,17 @@ message UpsertTrackerRequest {
 message UpsertTrackerResponse { Tracker tracker = 1; }
 
 message DeleteTrackerRequest {
+  reserved 3; // provider as text
   string package = 1;
   string detail_url = 2;
-  string provider = 3;
+  TrackerProvider provider = 4;
 }
 message DeleteTrackerResponse { string message = 1; }
 
 message DeleteTrackerByTrackerIdRequest {
+  reserved 2; // provider as text
   string tracker_id = 1;
-  string provider = 2;
+  TrackerProvider provider = 3;
 }
 message DeleteTrackerByTrackerIdResponse { string message = 1; }
 

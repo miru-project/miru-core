@@ -6667,6 +6667,10 @@ type TrackerMutation struct {
 	status            *string
 	score             *int
 	addscore          *int
+	score_exact       *float64
+	addscore_exact    *float64
+	lists             *[]string
+	appendlists       []string
 	progress          *int
 	addprogress       *int
 	total_progress    *int
@@ -6958,6 +6962,141 @@ func (m *TrackerMutation) ResetScore() {
 	m.score = nil
 	m.addscore = nil
 	delete(m.clearedFields, tracker.FieldScore)
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (m *TrackerMutation) SetScoreExact(f float64) {
+	m.score_exact = &f
+	m.addscore_exact = nil
+}
+
+// ScoreExact returns the value of the "score_exact" field in the mutation.
+func (m *TrackerMutation) ScoreExact() (r float64, exists bool) {
+	v := m.score_exact
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScoreExact returns the old "score_exact" field's value of the Tracker entity.
+// If the Tracker object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrackerMutation) OldScoreExact(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScoreExact is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScoreExact requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScoreExact: %w", err)
+	}
+	return oldValue.ScoreExact, nil
+}
+
+// AddScoreExact adds f to the "score_exact" field.
+func (m *TrackerMutation) AddScoreExact(f float64) {
+	if m.addscore_exact != nil {
+		*m.addscore_exact += f
+	} else {
+		m.addscore_exact = &f
+	}
+}
+
+// AddedScoreExact returns the value that was added to the "score_exact" field in this mutation.
+func (m *TrackerMutation) AddedScoreExact() (r float64, exists bool) {
+	v := m.addscore_exact
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (m *TrackerMutation) ClearScoreExact() {
+	m.score_exact = nil
+	m.addscore_exact = nil
+	m.clearedFields[tracker.FieldScoreExact] = struct{}{}
+}
+
+// ScoreExactCleared returns if the "score_exact" field was cleared in this mutation.
+func (m *TrackerMutation) ScoreExactCleared() bool {
+	_, ok := m.clearedFields[tracker.FieldScoreExact]
+	return ok
+}
+
+// ResetScoreExact resets all changes to the "score_exact" field.
+func (m *TrackerMutation) ResetScoreExact() {
+	m.score_exact = nil
+	m.addscore_exact = nil
+	delete(m.clearedFields, tracker.FieldScoreExact)
+}
+
+// SetLists sets the "lists" field.
+func (m *TrackerMutation) SetLists(s []string) {
+	m.lists = &s
+	m.appendlists = nil
+}
+
+// Lists returns the value of the "lists" field in the mutation.
+func (m *TrackerMutation) Lists() (r []string, exists bool) {
+	v := m.lists
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLists returns the old "lists" field's value of the Tracker entity.
+// If the Tracker object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TrackerMutation) OldLists(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLists is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLists requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLists: %w", err)
+	}
+	return oldValue.Lists, nil
+}
+
+// AppendLists adds s to the "lists" field.
+func (m *TrackerMutation) AppendLists(s []string) {
+	m.appendlists = append(m.appendlists, s...)
+}
+
+// AppendedLists returns the list of values that were appended to the "lists" field in this mutation.
+func (m *TrackerMutation) AppendedLists() ([]string, bool) {
+	if len(m.appendlists) == 0 {
+		return nil, false
+	}
+	return m.appendlists, true
+}
+
+// ClearLists clears the value of the "lists" field.
+func (m *TrackerMutation) ClearLists() {
+	m.lists = nil
+	m.appendlists = nil
+	m.clearedFields[tracker.FieldLists] = struct{}{}
+}
+
+// ListsCleared returns if the "lists" field was cleared in this mutation.
+func (m *TrackerMutation) ListsCleared() bool {
+	_, ok := m.clearedFields[tracker.FieldLists]
+	return ok
+}
+
+// ResetLists resets all changes to the "lists" field.
+func (m *TrackerMutation) ResetLists() {
+	m.lists = nil
+	m.appendlists = nil
+	delete(m.clearedFields, tracker.FieldLists)
 }
 
 // SetProgress sets the "progress" field.
@@ -7314,7 +7453,7 @@ func (m *TrackerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TrackerMutation) Fields() []string {
-	fields := make([]string, 0, 8)
+	fields := make([]string, 0, 10)
 	if m.tracker_id != nil {
 		fields = append(fields, tracker.FieldTrackerID)
 	}
@@ -7326,6 +7465,12 @@ func (m *TrackerMutation) Fields() []string {
 	}
 	if m.score != nil {
 		fields = append(fields, tracker.FieldScore)
+	}
+	if m.score_exact != nil {
+		fields = append(fields, tracker.FieldScoreExact)
+	}
+	if m.lists != nil {
+		fields = append(fields, tracker.FieldLists)
 	}
 	if m.progress != nil {
 		fields = append(fields, tracker.FieldProgress)
@@ -7355,6 +7500,10 @@ func (m *TrackerMutation) Field(name string) (ent.Value, bool) {
 		return m.Status()
 	case tracker.FieldScore:
 		return m.Score()
+	case tracker.FieldScoreExact:
+		return m.ScoreExact()
+	case tracker.FieldLists:
+		return m.Lists()
 	case tracker.FieldProgress:
 		return m.Progress()
 	case tracker.FieldTotalProgress:
@@ -7380,6 +7529,10 @@ func (m *TrackerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldStatus(ctx)
 	case tracker.FieldScore:
 		return m.OldScore(ctx)
+	case tracker.FieldScoreExact:
+		return m.OldScoreExact(ctx)
+	case tracker.FieldLists:
+		return m.OldLists(ctx)
 	case tracker.FieldProgress:
 		return m.OldProgress(ctx)
 	case tracker.FieldTotalProgress:
@@ -7425,6 +7578,20 @@ func (m *TrackerMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetScore(v)
 		return nil
+	case tracker.FieldScoreExact:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScoreExact(v)
+		return nil
+	case tracker.FieldLists:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLists(v)
+		return nil
 	case tracker.FieldProgress:
 		v, ok := value.(int)
 		if !ok {
@@ -7464,6 +7631,9 @@ func (m *TrackerMutation) AddedFields() []string {
 	if m.addscore != nil {
 		fields = append(fields, tracker.FieldScore)
 	}
+	if m.addscore_exact != nil {
+		fields = append(fields, tracker.FieldScoreExact)
+	}
 	if m.addprogress != nil {
 		fields = append(fields, tracker.FieldProgress)
 	}
@@ -7486,6 +7656,8 @@ func (m *TrackerMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case tracker.FieldScore:
 		return m.AddedScore()
+	case tracker.FieldScoreExact:
+		return m.AddedScoreExact()
 	case tracker.FieldProgress:
 		return m.AddedProgress()
 	case tracker.FieldTotalProgress:
@@ -7509,6 +7681,13 @@ func (m *TrackerMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddScore(v)
+		return nil
+	case tracker.FieldScoreExact:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddScoreExact(v)
 		return nil
 	case tracker.FieldProgress:
 		v, ok := value.(int)
@@ -7549,6 +7728,12 @@ func (m *TrackerMutation) ClearedFields() []string {
 	if m.FieldCleared(tracker.FieldScore) {
 		fields = append(fields, tracker.FieldScore)
 	}
+	if m.FieldCleared(tracker.FieldScoreExact) {
+		fields = append(fields, tracker.FieldScoreExact)
+	}
+	if m.FieldCleared(tracker.FieldLists) {
+		fields = append(fields, tracker.FieldLists)
+	}
 	if m.FieldCleared(tracker.FieldTotalProgress) {
 		fields = append(fields, tracker.FieldTotalProgress)
 	}
@@ -7574,6 +7759,12 @@ func (m *TrackerMutation) ClearField(name string) error {
 	switch name {
 	case tracker.FieldScore:
 		m.ClearScore()
+		return nil
+	case tracker.FieldScoreExact:
+		m.ClearScoreExact()
+		return nil
+	case tracker.FieldLists:
+		m.ClearLists()
 		return nil
 	case tracker.FieldTotalProgress:
 		m.ClearTotalProgress()
@@ -7603,6 +7794,12 @@ func (m *TrackerMutation) ResetField(name string) error {
 		return nil
 	case tracker.FieldScore:
 		m.ResetScore()
+		return nil
+	case tracker.FieldScoreExact:
+		m.ResetScoreExact()
+		return nil
+	case tracker.FieldLists:
+		m.ResetLists()
 		return nil
 	case tracker.FieldProgress:
 		m.ResetProgress()

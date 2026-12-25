@@ -54,6 +54,26 @@ func (_c *TrackerCreate) SetNillableScore(v *int) *TrackerCreate {
 	return _c
 }
 
+// SetScoreExact sets the "score_exact" field.
+func (_c *TrackerCreate) SetScoreExact(v float64) *TrackerCreate {
+	_c.mutation.SetScoreExact(v)
+	return _c
+}
+
+// SetNillableScoreExact sets the "score_exact" field if the given value is not nil.
+func (_c *TrackerCreate) SetNillableScoreExact(v *float64) *TrackerCreate {
+	if v != nil {
+		_c.SetScoreExact(*v)
+	}
+	return _c
+}
+
+// SetLists sets the "lists" field.
+func (_c *TrackerCreate) SetLists(v []string) *TrackerCreate {
+	_c.mutation.SetLists(v)
+	return _c
+}
+
 // SetProgress sets the "progress" field.
 func (_c *TrackerCreate) SetProgress(v int) *TrackerCreate {
 	_c.mutation.SetProgress(v)
@@ -170,11 +190,6 @@ func (_c *TrackerCreate) check() error {
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Tracker.status"`)}
 	}
-	if v, ok := _c.mutation.Status(); ok {
-		if err := tracker.StatusValidator(v); err != nil {
-			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Tracker.status": %w`, err)}
-		}
-	}
 	if _, ok := _c.mutation.Progress(); !ok {
 		return &ValidationError{Name: "progress", err: errors.New(`ent: missing required field "Tracker.progress"`)}
 	}
@@ -220,6 +235,14 @@ func (_c *TrackerCreate) createSpec() (*Tracker, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Score(); ok {
 		_spec.SetField(tracker.FieldScore, field.TypeInt, value)
 		_node.Score = &value
+	}
+	if value, ok := _c.mutation.ScoreExact(); ok {
+		_spec.SetField(tracker.FieldScoreExact, field.TypeFloat64, value)
+		_node.ScoreExact = &value
+	}
+	if value, ok := _c.mutation.Lists(); ok {
+		_spec.SetField(tracker.FieldLists, field.TypeJSON, value)
+		_node.Lists = value
 	}
 	if value, ok := _c.mutation.Progress(); ok {
 		_spec.SetField(tracker.FieldProgress, field.TypeInt, value)
@@ -362,6 +385,48 @@ func (u *TrackerUpsert) AddScore(v int) *TrackerUpsert {
 // ClearScore clears the value of the "score" field.
 func (u *TrackerUpsert) ClearScore() *TrackerUpsert {
 	u.SetNull(tracker.FieldScore)
+	return u
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (u *TrackerUpsert) SetScoreExact(v float64) *TrackerUpsert {
+	u.Set(tracker.FieldScoreExact, v)
+	return u
+}
+
+// UpdateScoreExact sets the "score_exact" field to the value that was provided on create.
+func (u *TrackerUpsert) UpdateScoreExact() *TrackerUpsert {
+	u.SetExcluded(tracker.FieldScoreExact)
+	return u
+}
+
+// AddScoreExact adds v to the "score_exact" field.
+func (u *TrackerUpsert) AddScoreExact(v float64) *TrackerUpsert {
+	u.Add(tracker.FieldScoreExact, v)
+	return u
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (u *TrackerUpsert) ClearScoreExact() *TrackerUpsert {
+	u.SetNull(tracker.FieldScoreExact)
+	return u
+}
+
+// SetLists sets the "lists" field.
+func (u *TrackerUpsert) SetLists(v []string) *TrackerUpsert {
+	u.Set(tracker.FieldLists, v)
+	return u
+}
+
+// UpdateLists sets the "lists" field to the value that was provided on create.
+func (u *TrackerUpsert) UpdateLists() *TrackerUpsert {
+	u.SetExcluded(tracker.FieldLists)
+	return u
+}
+
+// ClearLists clears the value of the "lists" field.
+func (u *TrackerUpsert) ClearLists() *TrackerUpsert {
+	u.SetNull(tracker.FieldLists)
 	return u
 }
 
@@ -562,6 +627,55 @@ func (u *TrackerUpsertOne) UpdateScore() *TrackerUpsertOne {
 func (u *TrackerUpsertOne) ClearScore() *TrackerUpsertOne {
 	return u.Update(func(s *TrackerUpsert) {
 		s.ClearScore()
+	})
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (u *TrackerUpsertOne) SetScoreExact(v float64) *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.SetScoreExact(v)
+	})
+}
+
+// AddScoreExact adds v to the "score_exact" field.
+func (u *TrackerUpsertOne) AddScoreExact(v float64) *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.AddScoreExact(v)
+	})
+}
+
+// UpdateScoreExact sets the "score_exact" field to the value that was provided on create.
+func (u *TrackerUpsertOne) UpdateScoreExact() *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.UpdateScoreExact()
+	})
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (u *TrackerUpsertOne) ClearScoreExact() *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.ClearScoreExact()
+	})
+}
+
+// SetLists sets the "lists" field.
+func (u *TrackerUpsertOne) SetLists(v []string) *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.SetLists(v)
+	})
+}
+
+// UpdateLists sets the "lists" field to the value that was provided on create.
+func (u *TrackerUpsertOne) UpdateLists() *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.UpdateLists()
+	})
+}
+
+// ClearLists clears the value of the "lists" field.
+func (u *TrackerUpsertOne) ClearLists() *TrackerUpsertOne {
+	return u.Update(func(s *TrackerUpsert) {
+		s.ClearLists()
 	})
 }
 
@@ -940,6 +1054,55 @@ func (u *TrackerUpsertBulk) UpdateScore() *TrackerUpsertBulk {
 func (u *TrackerUpsertBulk) ClearScore() *TrackerUpsertBulk {
 	return u.Update(func(s *TrackerUpsert) {
 		s.ClearScore()
+	})
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (u *TrackerUpsertBulk) SetScoreExact(v float64) *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.SetScoreExact(v)
+	})
+}
+
+// AddScoreExact adds v to the "score_exact" field.
+func (u *TrackerUpsertBulk) AddScoreExact(v float64) *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.AddScoreExact(v)
+	})
+}
+
+// UpdateScoreExact sets the "score_exact" field to the value that was provided on create.
+func (u *TrackerUpsertBulk) UpdateScoreExact() *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.UpdateScoreExact()
+	})
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (u *TrackerUpsertBulk) ClearScoreExact() *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.ClearScoreExact()
+	})
+}
+
+// SetLists sets the "lists" field.
+func (u *TrackerUpsertBulk) SetLists(v []string) *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.SetLists(v)
+	})
+}
+
+// UpdateLists sets the "lists" field to the value that was provided on create.
+func (u *TrackerUpsertBulk) UpdateLists() *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.UpdateLists()
+	})
+}
+
+// ClearLists clears the value of the "lists" field.
+func (u *TrackerUpsertBulk) ClearLists() *TrackerUpsertBulk {
+	return u.Update(func(s *TrackerUpsert) {
+		s.ClearLists()
 	})
 }
 

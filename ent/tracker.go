@@ -3,6 +3,7 @@
 package ent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -16,14 +17,18 @@ type Tracker struct {
 	config `json:"-"`
 	// ID of the ent.
 	ID int `json:"id,omitempty"`
-	// The external tracker ID
+	// The title's ID there; "tv/1396" where kinds count separately
 	TrackerID string `json:"tracker_id,omitempty"`
 	// The provider of the tracker
 	Provider tracker.Provider `json:"provider,omitempty"`
-	// Status of the tracking
+	// Status of the tracking; empty for services without one
 	Status string `json:"status,omitempty"`
-	// Score given by the user
+	// Score as a whole number: rows from before score_exact
 	Score *int `json:"score,omitempty"`
+	// Score given by the user
+	ScoreExact *float64 `json:"score_exact,omitempty"`
+	// Lists the title is on, for services that keep lists
+	Lists []string `json:"lists,omitempty"`
 	// Progress of the media
 	Progress int `json:"progress,omitempty"`
 	// Total progress of the media (total episodes/chapters)
@@ -61,6 +66,10 @@ func (*Tracker) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
+		case tracker.FieldLists:
+			values[i] = new([]byte)
+		case tracker.FieldScoreExact:
+			values[i] = new(sql.NullFloat64)
 		case tracker.FieldID, tracker.FieldScore, tracker.FieldProgress, tracker.FieldTotalProgress, tracker.FieldStartDate, tracker.FieldFinishDate:
 			values[i] = new(sql.NullInt64)
 		case tracker.FieldTrackerID, tracker.FieldProvider, tracker.FieldStatus:
@@ -110,6 +119,21 @@ func (_m *Tracker) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Score = new(int)
 				*_m.Score = int(value.Int64)
+			}
+		case tracker.FieldScoreExact:
+			if value, ok := values[i].(*sql.NullFloat64); !ok {
+				return fmt.Errorf("unexpected type %T for field score_exact", values[i])
+			} else if value.Valid {
+				_m.ScoreExact = new(float64)
+				*_m.ScoreExact = value.Float64
+			}
+		case tracker.FieldLists:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field lists", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.Lists); err != nil {
+					return fmt.Errorf("unmarshal field lists: %w", err)
+				}
 			}
 		case tracker.FieldProgress:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -192,6 +216,14 @@ func (_m *Tracker) String() string {
 		builder.WriteString("score=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	if v := _m.ScoreExact; v != nil {
+		builder.WriteString("score_exact=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("lists=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Lists))
 	builder.WriteString(", ")
 	builder.WriteString("progress=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Progress))

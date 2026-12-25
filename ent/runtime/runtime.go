@@ -199,10 +199,6 @@ func init() {
 	trackerDescTrackerID := trackerFields[0].Descriptor()
 	// tracker.TrackerIDValidator is a validator for the "tracker_id" field. It is called by the builders before save.
 	tracker.TrackerIDValidator = trackerDescTrackerID.Validators[0].(func(string) error)
-	// trackerDescStatus is the schema descriptor for status field.
-	trackerDescStatus := trackerFields[2].Descriptor()
-	// tracker.StatusValidator is a validator for the "status" field. It is called by the builders before save.
-	tracker.StatusValidator = trackerDescStatus.Validators[0].(func(string) error)
 }
 
 const (

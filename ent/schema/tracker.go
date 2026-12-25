@@ -17,20 +17,28 @@ func (Tracker) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("tracker_id").
 			NotEmpty().
-			Comment("The external tracker ID"),
+			Comment("The title's ID there; \"tv/1396\" where kinds count separately"),
 
 		field.Enum("provider").
-			Values("anilist", "myanimelist", "kitsu", "tmdb").
+			Values("anilist", "tmdb").
 			Comment("The provider of the tracker"),
 
 		field.String("status").
-			NotEmpty().
-			Comment("Status of the tracking"),
+			Comment("Status of the tracking; empty for services without one"),
 
 		field.Int("score").
 			Optional().
 			Nillable().
+			Comment("Score as a whole number: rows from before score_exact"),
+
+		field.Float("score_exact").
+			Optional().
+			Nillable().
 			Comment("Score given by the user"),
+
+		field.JSON("lists", []string{}).
+			Optional().
+			Comment("Lists the title is on, for services that keep lists"),
 
 		field.Int("progress").
 			Comment("Progress of the media"),

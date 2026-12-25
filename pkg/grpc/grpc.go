@@ -446,16 +446,19 @@ func toProtoTracker(t *ent.Tracker) *proto.Tracker {
 	tracker := &proto.Tracker{
 		Id:        int32(t.ID),
 		TrackerId: t.TrackerID,
-		Provider:  string(t.Provider),
+		Provider:  toProtoProvider(t.Provider),
 		Status:    t.Status,
+		Lists:     t.Lists,
 		Progress:  int32(t.Progress),
 	}
 	if t.TotalProgress != nil {
 		totalProgress := int32(*t.TotalProgress)
 		tracker.TotalProgress = &totalProgress
 	}
-	if t.Score != nil {
-		score := int32(*t.Score)
+	if t.ScoreExact != nil {
+		tracker.Score = t.ScoreExact
+	} else if t.Score != nil {
+		score := float64(*t.Score)
 		tracker.Score = &score
 	}
 	if t.StartDate != nil {

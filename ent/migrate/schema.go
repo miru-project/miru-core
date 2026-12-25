@@ -211,9 +211,11 @@ var (
 	TrackersColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "tracker_id", Type: field.TypeString},
-		{Name: "provider", Type: field.TypeEnum, Enums: []string{"anilist", "myanimelist", "kitsu", "tmdb"}},
+		{Name: "provider", Type: field.TypeEnum, Enums: []string{"anilist", "tmdb"}},
 		{Name: "status", Type: field.TypeString},
 		{Name: "score", Type: field.TypeInt, Nullable: true},
+		{Name: "score_exact", Type: field.TypeFloat64, Nullable: true},
+		{Name: "lists", Type: field.TypeJSON, Nullable: true},
 		{Name: "progress", Type: field.TypeInt},
 		{Name: "total_progress", Type: field.TypeInt, Nullable: true},
 		{Name: "start_date", Type: field.TypeInt64, Nullable: true},

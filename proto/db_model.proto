@@ -23,13 +23,26 @@ message Detail {
   repeated string tags = 12;
 }
 
+// Tracking services. A new one: a value here and in ent/schema/tracker.go,
+// named alike.
+enum TrackerProvider {
+  TRACKER_PROVIDER_UNSPECIFIED = 0;
+  TRACKER_PROVIDER_ANILIST = 1;
+  TRACKER_PROVIDER_TMDB = 2;
+}
+
 // DB - Tracker
 message Tracker {
+  reserved 3, 5; // provider as text, score as whole number
   int32 id = 1;
+  // The title's id there; "tv/1396" where kinds count separately (TMDB)
   string tracker_id = 2;
-  string provider = 3;
+  TrackerProvider provider = 10;
+  // Empty for services without one
   string status = 4;
-  optional int32 score = 5;
+  optional double score = 11;
+  // Lists the title is on, for services that keep lists: watchlist, favorite
+  repeated string lists = 12;
   int32 progress = 6;
   optional int64 start_date = 7;
   optional int64 finish_date = 8;

@@ -9,6 +9,7 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/miru-project/miru-core/ent/detail"
 	"github.com/miru-project/miru-core/ent/predicate"
@@ -94,6 +95,51 @@ func (_u *TrackerUpdate) AddScore(v int) *TrackerUpdate {
 // ClearScore clears the value of the "score" field.
 func (_u *TrackerUpdate) ClearScore() *TrackerUpdate {
 	_u.mutation.ClearScore()
+	return _u
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (_u *TrackerUpdate) SetScoreExact(v float64) *TrackerUpdate {
+	_u.mutation.ResetScoreExact()
+	_u.mutation.SetScoreExact(v)
+	return _u
+}
+
+// SetNillableScoreExact sets the "score_exact" field if the given value is not nil.
+func (_u *TrackerUpdate) SetNillableScoreExact(v *float64) *TrackerUpdate {
+	if v != nil {
+		_u.SetScoreExact(*v)
+	}
+	return _u
+}
+
+// AddScoreExact adds value to the "score_exact" field.
+func (_u *TrackerUpdate) AddScoreExact(v float64) *TrackerUpdate {
+	_u.mutation.AddScoreExact(v)
+	return _u
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (_u *TrackerUpdate) ClearScoreExact() *TrackerUpdate {
+	_u.mutation.ClearScoreExact()
+	return _u
+}
+
+// SetLists sets the "lists" field.
+func (_u *TrackerUpdate) SetLists(v []string) *TrackerUpdate {
+	_u.mutation.SetLists(v)
+	return _u
+}
+
+// AppendLists appends value to the "lists" field.
+func (_u *TrackerUpdate) AppendLists(v []string) *TrackerUpdate {
+	_u.mutation.AppendLists(v)
+	return _u
+}
+
+// ClearLists clears the value of the "lists" field.
+func (_u *TrackerUpdate) ClearLists() *TrackerUpdate {
+	_u.mutation.ClearLists()
 	return _u
 }
 
@@ -279,11 +325,6 @@ func (_u *TrackerUpdate) check() error {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "Tracker.provider": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Status(); ok {
-		if err := tracker.StatusValidator(v); err != nil {
-			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Tracker.status": %w`, err)}
-		}
-	}
 	return nil
 }
 
@@ -316,6 +357,26 @@ func (_u *TrackerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.ScoreCleared() {
 		_spec.ClearField(tracker.FieldScore, field.TypeInt)
+	}
+	if value, ok := _u.mutation.ScoreExact(); ok {
+		_spec.SetField(tracker.FieldScoreExact, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedScoreExact(); ok {
+		_spec.AddField(tracker.FieldScoreExact, field.TypeFloat64, value)
+	}
+	if _u.mutation.ScoreExactCleared() {
+		_spec.ClearField(tracker.FieldScoreExact, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.Lists(); ok {
+		_spec.SetField(tracker.FieldLists, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedLists(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, tracker.FieldLists, value)
+		})
+	}
+	if _u.mutation.ListsCleared() {
+		_spec.ClearField(tracker.FieldLists, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Progress(); ok {
 		_spec.SetField(tracker.FieldProgress, field.TypeInt, value)
@@ -481,6 +542,51 @@ func (_u *TrackerUpdateOne) AddScore(v int) *TrackerUpdateOne {
 // ClearScore clears the value of the "score" field.
 func (_u *TrackerUpdateOne) ClearScore() *TrackerUpdateOne {
 	_u.mutation.ClearScore()
+	return _u
+}
+
+// SetScoreExact sets the "score_exact" field.
+func (_u *TrackerUpdateOne) SetScoreExact(v float64) *TrackerUpdateOne {
+	_u.mutation.ResetScoreExact()
+	_u.mutation.SetScoreExact(v)
+	return _u
+}
+
+// SetNillableScoreExact sets the "score_exact" field if the given value is not nil.
+func (_u *TrackerUpdateOne) SetNillableScoreExact(v *float64) *TrackerUpdateOne {
+	if v != nil {
+		_u.SetScoreExact(*v)
+	}
+	return _u
+}
+
+// AddScoreExact adds value to the "score_exact" field.
+func (_u *TrackerUpdateOne) AddScoreExact(v float64) *TrackerUpdateOne {
+	_u.mutation.AddScoreExact(v)
+	return _u
+}
+
+// ClearScoreExact clears the value of the "score_exact" field.
+func (_u *TrackerUpdateOne) ClearScoreExact() *TrackerUpdateOne {
+	_u.mutation.ClearScoreExact()
+	return _u
+}
+
+// SetLists sets the "lists" field.
+func (_u *TrackerUpdateOne) SetLists(v []string) *TrackerUpdateOne {
+	_u.mutation.SetLists(v)
+	return _u
+}
+
+// AppendLists appends value to the "lists" field.
+func (_u *TrackerUpdateOne) AppendLists(v []string) *TrackerUpdateOne {
+	_u.mutation.AppendLists(v)
+	return _u
+}
+
+// ClearLists clears the value of the "lists" field.
+func (_u *TrackerUpdateOne) ClearLists() *TrackerUpdateOne {
+	_u.mutation.ClearLists()
 	return _u
 }
 
@@ -679,11 +785,6 @@ func (_u *TrackerUpdateOne) check() error {
 			return &ValidationError{Name: "provider", err: fmt.Errorf(`ent: validator failed for field "Tracker.provider": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Status(); ok {
-		if err := tracker.StatusValidator(v); err != nil {
-			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Tracker.status": %w`, err)}
-		}
-	}
 	return nil
 }
 
@@ -733,6 +834,26 @@ func (_u *TrackerUpdateOne) sqlSave(ctx context.Context) (_node *Tracker, err er
 	}
 	if _u.mutation.ScoreCleared() {
 		_spec.ClearField(tracker.FieldScore, field.TypeInt)
+	}
+	if value, ok := _u.mutation.ScoreExact(); ok {
+		_spec.SetField(tracker.FieldScoreExact, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedScoreExact(); ok {
+		_spec.AddField(tracker.FieldScoreExact, field.TypeFloat64, value)
+	}
+	if _u.mutation.ScoreExactCleared() {
+		_spec.ClearField(tracker.FieldScoreExact, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.Lists(); ok {
+		_spec.SetField(tracker.FieldLists, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedLists(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, tracker.FieldLists, value)
+		})
+	}
+	if _u.mutation.ListsCleared() {
+		_spec.ClearField(tracker.FieldLists, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Progress(); ok {
 		_spec.SetField(tracker.FieldProgress, field.TypeInt, value)

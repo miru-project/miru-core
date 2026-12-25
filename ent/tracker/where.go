@@ -68,6 +68,11 @@ func Score(v int) predicate.Tracker {
 	return predicate.Tracker(sql.FieldEQ(FieldScore, v))
 }
 
+// ScoreExact applies equality check predicate on the "score_exact" field. It's identical to ScoreExactEQ.
+func ScoreExact(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldEQ(FieldScoreExact, v))
+}
+
 // Progress applies equality check predicate on the "progress" field. It's identical to ProgressEQ.
 func Progress(v int) predicate.Tracker {
 	return predicate.Tracker(sql.FieldEQ(FieldProgress, v))
@@ -286,6 +291,66 @@ func ScoreIsNil() predicate.Tracker {
 // ScoreNotNil applies the NotNil predicate on the "score" field.
 func ScoreNotNil() predicate.Tracker {
 	return predicate.Tracker(sql.FieldNotNull(FieldScore))
+}
+
+// ScoreExactEQ applies the EQ predicate on the "score_exact" field.
+func ScoreExactEQ(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldEQ(FieldScoreExact, v))
+}
+
+// ScoreExactNEQ applies the NEQ predicate on the "score_exact" field.
+func ScoreExactNEQ(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldNEQ(FieldScoreExact, v))
+}
+
+// ScoreExactIn applies the In predicate on the "score_exact" field.
+func ScoreExactIn(vs ...float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldIn(FieldScoreExact, vs...))
+}
+
+// ScoreExactNotIn applies the NotIn predicate on the "score_exact" field.
+func ScoreExactNotIn(vs ...float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldNotIn(FieldScoreExact, vs...))
+}
+
+// ScoreExactGT applies the GT predicate on the "score_exact" field.
+func ScoreExactGT(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldGT(FieldScoreExact, v))
+}
+
+// ScoreExactGTE applies the GTE predicate on the "score_exact" field.
+func ScoreExactGTE(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldGTE(FieldScoreExact, v))
+}
+
+// ScoreExactLT applies the LT predicate on the "score_exact" field.
+func ScoreExactLT(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldLT(FieldScoreExact, v))
+}
+
+// ScoreExactLTE applies the LTE predicate on the "score_exact" field.
+func ScoreExactLTE(v float64) predicate.Tracker {
+	return predicate.Tracker(sql.FieldLTE(FieldScoreExact, v))
+}
+
+// ScoreExactIsNil applies the IsNil predicate on the "score_exact" field.
+func ScoreExactIsNil() predicate.Tracker {
+	return predicate.Tracker(sql.FieldIsNull(FieldScoreExact))
+}
+
+// ScoreExactNotNil applies the NotNil predicate on the "score_exact" field.
+func ScoreExactNotNil() predicate.Tracker {
+	return predicate.Tracker(sql.FieldNotNull(FieldScoreExact))
+}
+
+// ListsIsNil applies the IsNil predicate on the "lists" field.
+func ListsIsNil() predicate.Tracker {
+	return predicate.Tracker(sql.FieldIsNull(FieldLists))
+}
+
+// ListsNotNil applies the NotNil predicate on the "lists" field.
+func ListsNotNil() predicate.Tracker {
+	return predicate.Tracker(sql.FieldNotNull(FieldLists))
 }
 
 // ProgressEQ applies the EQ predicate on the "progress" field.

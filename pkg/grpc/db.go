@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/miru-project/miru-core/ent"
-	"github.com/miru-project/miru-core/ent/tracker"
 	"github.com/miru-project/miru-core/pkg/db"
 	"github.com/miru-project/miru-core/proto/generate/proto"
 )
@@ -274,15 +273,17 @@ func (s *MiruCoreServer) PutTrack(ctx context.Context, req *proto.PutTrackReques
 
 // Tracker
 func (s *MiruCoreServer) UpsertTracker(ctx context.Context, req *proto.UpsertTrackerRequest) (*proto.UpsertTrackerResponse, error) {
-	t := &ent.Tracker{
-		TrackerID: req.Tracker.TrackerId,
-		Provider:  tracker.Provider(req.Tracker.Provider),
-		Status:    req.Tracker.Status,
-		Progress:  int(req.Tracker.Progress),
+	provider, err := fromProtoProvider(req.Tracker.GetProvider())
+	if err != nil {
+		return nil, err
 	}
-	if req.Tracker.Score != nil {
-		score := int(*req.Tracker.Score)
-		t.Score = &score
+	t := &ent.Tracker{
+		TrackerID:  req.Tracker.TrackerId,
+		Provider:   provider,
+		Status:     req.Tracker.Status,
+		Progress:   int(req.Tracker.Progress),
+		ScoreExact: req.Tracker.Score,
+		Lists:      req.Tracker.Lists,
 	}
 	t.StartDate = req.Tracker.StartDate
 	t.FinishDate = req.Tracker.FinishDate
@@ -298,7 +299,11 @@ func (s *MiruCoreServer) UpsertTracker(ctx context.Context, req *proto.UpsertTra
 }
 
 func (s *MiruCoreServer) DeleteTracker(ctx context.Context, req *proto.DeleteTrackerRequest) (*proto.DeleteTrackerResponse, error) {
-	err := db.DeleteTracker(req.DetailUrl, req.Package, req.Provider)
+	provider, err := fromProtoProvider(req.Provider)
+	if err != nil {
+		return nil, err
+	}
+	err = db.DeleteTracker(req.DetailUrl, req.Package, string(provider))
 	if err != nil {
 		return nil, errInfra("DeleteTracker", err)
 	}
@@ -306,7 +311,11 @@ func (s *MiruCoreServer) DeleteTracker(ctx context.Context, req *proto.DeleteTra
 }
 
 func (s *MiruCoreServer) DeleteTrackerByTrackerId(ctx context.Context, req *proto.DeleteTrackerByTrackerIdRequest) (*proto.DeleteTrackerByTrackerIdResponse, error) {
-	err := db.DeleteTrackerByTrackerId(req.TrackerId, req.Provider)
+	provider, err := fromProtoProvider(req.Provider)
+	if err != nil {
+		return nil, err
+	}
+	err = db.DeleteTrackerByTrackerId(req.TrackerId, string(provider))
 	if err != nil {
 		return nil, errInfra("DeleteTrackerByTrackerId", err)
 	}
