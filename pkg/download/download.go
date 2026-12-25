@@ -362,7 +362,17 @@ func runningCountsByEntry() map[string]int {
 // startQueuedTask marks a task Downloading and launches its goroutine.
 func startQueuedTask(taskId int, p *Progress) {
 	p.Status = Downloading
-	_ = resumeFunc(taskId)
+	if err := resumeFunc(taskId); err != nil {
+		if _, running := tasks.Load(taskId); running {
+			return
+		}
+		// Nothing runs for this task: without a status it would show as
+		// downloading forever.
+		log.Printf("task %d failed to start: %v", taskId, err)
+		p.Status = Failed
+		p.Error = err.Error()
+		p.SyncDB()
+	}
 }
 
 // nextRunnableQueued returns the highest-priority Queued task whose detail
@@ -710,8 +720,7 @@ func verifyHlsProgress(p *Progress) {
 		return
 	}
 	dir := p.SavePath
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		// Directory gone — nothing downloaded.
 		log.Printf("HLS task %d: segment dir %s missing, resetting progress", p.TaskID, dir)
 		p.Progrss = 0
@@ -720,39 +729,8 @@ func verifyHlsProgress(p *Progress) {
 		return
 	}
 
-	// Collect segment files sorted by their numeric index so Names is
-	// rebuilt in the correct order for FFmpeg concatenation.
-	type segmentFile struct {
-		index int
-		path  string
-	}
-	var segmentFiles []segmentFile
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		// Strip extension and check if the base is a number (segment file).
-		base := strings.TrimSuffix(name, filepath.Ext(name))
-		if idx, err := strconv.Atoi(base); err == nil {
-			segmentFiles = append(segmentFiles, segmentFile{
-				index: idx,
-				path:  filepath.Join(dir, name),
-			})
-		}
-	}
-
-	// Sort by numeric index to ensure correct segment order.
-	for i := 0; i < len(segmentFiles); i++ {
-		for j := i + 1; j < len(segmentFiles); j++ {
-			if segmentFiles[j].index < segmentFiles[i].index {
-				segmentFiles[i], segmentFiles[j] = segmentFiles[j], segmentFiles[i]
-			}
-		}
-	}
-
-	segmentCount := len(segmentFiles)
+	names := sortedSegmentNames(dir)
+	segmentCount := len(names)
 	if segmentCount < p.Progrss {
 		log.Printf("HLS task %d: had progress=%d but only %d segment files on disk, adjusting",
 			p.TaskID, p.Progrss, segmentCount)
@@ -763,10 +741,6 @@ func verifyHlsProgress(p *Progress) {
 	// backend restart because the Names field is not persisted in the DB.
 	if p.Names == nil || len(*p.Names) == 0 {
 		if segmentCount > 0 {
-			names := make([]string, segmentCount)
-			for i, sf := range segmentFiles {
-				names[i] = sf.path
-			}
 			p.Names = &names
 			log.Printf("HLS task %d: rebuilt %d segment names from disk", p.TaskID, segmentCount)
 		} else {

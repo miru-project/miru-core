@@ -48,6 +48,9 @@ func TestResumeHlsTaskNilPlaylist(t *testing.T) {
 		return parseTestPlaylist(t, body), nil
 	}
 
+	dir := t.TempDir()
+	writeSegmentFiles(t, dir, segmentsAlreadyDownloaded)
+
 	const taskID = 42
 	statusMap.Store(taskID, &Progress{
 		TaskID:    taskID,
@@ -63,7 +66,7 @@ func TestResumeHlsTaskNilPlaylist(t *testing.T) {
 	taskParams.Store(taskID, &HlsTaskParam{
 		TaskParam:   TaskParam{taskID: taskID},
 		playListUrl: "http://fake/playlist.m3u8",
-		filePath:    t.TempDir(),
+		filePath:    dir,
 		headers:     make(map[string]string),
 		// playList is deliberately nil — simulates post-restart state.
 	})
@@ -84,10 +87,13 @@ func TestResumeHlsTaskNilPlaylist(t *testing.T) {
 		t.Fatal("expected playList to be populated after re-fetch")
 	}
 
-	remaining := len(hls.playList.Segments)
-	if remaining != totalSegments-segmentsAlreadyDownloaded {
-		t.Fatalf("expected %d remaining segments, got %d",
-			totalSegments-segmentsAlreadyDownloaded, remaining)
+	// The playlist stays whole: slicing it made a second resume skip segments.
+	if got := len(hls.playList.Segments); got != totalSegments {
+		t.Fatalf("expected the full %d-segment playlist, got %d", totalSegments, got)
+	}
+	v, _ := statusMap.Load(taskID)
+	if got := v.(*Progress).Progrss; got != segmentsAlreadyDownloaded {
+		t.Fatalf("expected progress %d from disk, got %d", segmentsAlreadyDownloaded, got)
 	}
 
 	// Cancel the background goroutine so it doesn't hit network.Request.
@@ -111,6 +117,9 @@ func TestResumeHlsTaskAllSegmentsDownloaded(t *testing.T) {
 		return parseTestPlaylist(t, body), nil
 	}
 
+	dir := t.TempDir()
+	writeSegmentFiles(t, dir, 2)
+
 	const taskID = 99
 	statusMap.Store(taskID, &Progress{
 		TaskID:    taskID,
@@ -124,7 +133,7 @@ func TestResumeHlsTaskAllSegmentsDownloaded(t *testing.T) {
 	taskParams.Store(taskID, &HlsTaskParam{
 		TaskParam:   TaskParam{taskID: taskID},
 		playListUrl: "http://fake/playlist.m3u8",
-		filePath:    t.TempDir(),
+		filePath:    dir,
 		headers:     make(map[string]string),
 	})
 

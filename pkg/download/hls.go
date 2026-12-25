@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -126,6 +127,7 @@ func downloadHls(filePath string, url string, headers map[string]string, title s
 		keyResolver: newHlsKeyResolver(url, headers),
 	}
 	taskParams.Store(taskId, hlsParam)
+	claimSegmentFolder(network.SanitizeFolderPath(filePath), url, playList)
 
 	// Honour the concurrency cap, the priority queue and the per-detail-entry
 	// slot when first starting: the submit parks as Queued when it may not
@@ -198,6 +200,12 @@ func avaliableVarient(variants []*m3u8.Variant, prevUrl string) []*AvailableHlsV
 // (network errors, 5xx, 408/429, empty bodies) are retried with exponential
 // backoff; permanent 4xx fail immediately.
 func fetchHlsResource(url string, headers map[string]string) ([]byte, error) {
+	return fetchHlsChecked(url, headers, nil)
+}
+
+// fetchHlsChecked is fetchHlsResource with a content check: a body that
+// [check] rejects counts as a transient failure and is fetched again.
+func fetchHlsChecked(url string, headers map[string]string, check func([]byte) error) ([]byte, error) {
 	const attempts = 3
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -220,6 +228,12 @@ func fetchHlsResource(url string, headers map[string]string) ([]byte, error) {
 		if len(res.Body) == 0 {
 			lastErr = errors.New("empty response body")
 			continue
+		}
+		if check != nil {
+			if e := check(res.Body); e != nil {
+				lastErr = e
+				continue
+			}
 		}
 		return res.Body, nil
 	}
@@ -266,97 +280,195 @@ func (r *hlsKeyResolver) resolve(meta *m3u8.Key) ([]byte, error) {
 	return k, nil
 }
 
-// Download hls segment inside go routine
+// maxSegmentPasses bounds how often one run goes back for segments that are
+// still missing on disk after the previous pass.
+const maxSegmentPasses = 3
+
+// segmentSource is what a segment needs besides its own URI. EXT-X-KEY and
+// EXT-X-MAP apply to every following segment until the next tag, and the
+// parser only attaches them to the segment right after the tag.
+type segmentSource struct {
+	key    *m3u8.Key
+	init   *m3u8.Map
+	mapKey *m3u8.Key
+}
+
+func segmentSources(playList *m3u8.MediaPlaylist) []segmentSource {
+	sources := make([]segmentSource, len(playList.Segments))
+	current := segmentSource{init: playList.Map}
+	for i, s := range playList.Segments {
+		if s.Key != nil {
+			current.key = s.Key
+		}
+		if s.Map != nil {
+			current.init = s.Map
+			current.mapKey = current.key
+		}
+		sources[i] = current
+	}
+	return sources
+}
+
+// fetchSegment downloads and decrypts segment i. A fragmented-MP4 segment is
+// not playable without its EXT-X-MAP header, so the header is put in front
+// and every file on disk can be opened by itself.
+func (param *HlsTaskParam) fetchSegment(i int, source segmentSource) ([]byte, error) {
+	s := param.playList.Segments[i]
+	key, e := param.keyResolver.resolve(source.key)
+	if e != nil {
+		return nil, e
+	}
+	// An encrypted body can only be judged after decryption.
+	check := checkSegmentContent
+	if key != nil {
+		check = nil
+	}
+	body, e := fetchHlsChecked(parsePath(param.playListUrl, s.URI), param.headers, check)
+	if e != nil {
+		return nil, e
+	}
+	if key != nil {
+		if body, e = hlsDecrypt(body, key, getIV(source.key, s.SeqId)); e != nil {
+			return nil, fmt.Errorf("decrypt failed: %w", e)
+		}
+		if e = checkSegmentContent(body); e != nil {
+			return nil, e
+		}
+	}
+	if source.init == nil || source.init.URI == "" {
+		return body, nil
+	}
+	header, e := param.fetchInit(source)
+	if e != nil {
+		return nil, fmt.Errorf("init section: %w", e)
+	}
+	return append(append(make([]byte, 0, len(header)+len(body)), header...), body...), nil
+}
+
+// fetchInit returns the EXT-X-MAP header of a segment, downloaded once.
+func (param *HlsTaskParam) fetchInit(source segmentSource) ([]byte, error) {
+	m := source.init
+	id := fmt.Sprintf("%s#%d@%d", m.URI, m.Limit, m.Offset)
+	if header, ok := param.inits[id]; ok {
+		return header, nil
+	}
+	header, e := fetchHlsResource(parsePath(param.playListUrl, m.URI), param.headers)
+	if e != nil {
+		return nil, e
+	}
+	if m.Limit > 0 && m.Offset >= 0 && int64(len(header)) >= m.Offset+m.Limit {
+		header = header[m.Offset : m.Offset+m.Limit]
+	}
+	// The spec requires an explicit IV when the header itself is encrypted.
+	if source.mapKey != nil && source.mapKey.IV != "" {
+		key, e := param.keyResolver.resolve(source.mapKey)
+		if e != nil {
+			return nil, e
+		}
+		if key != nil {
+			if header, e = hlsDecrypt(header, key, getIV(source.mapKey, 0)); e != nil {
+				return nil, e
+			}
+		}
+	}
+	if param.inits == nil {
+		param.inits = make(map[string][]byte)
+	}
+	param.inits[id] = header
+	return header, nil
+}
+
+// Download hls segment inside go routine. Only what is missing or damaged on
+// disk is fetched, and the folder is checked again before the task moves on
+// to Converting.
 func downloadSegment(param *HlsTaskParam, ctx context.Context) {
 
-	seg := param.playList.Segments
 	taskId := param.taskID
-
 	v, _ := statusMap.Load(taskId)
 	if v == nil {
 		log.Printf("HLS download task %d: status missing, aborting", taskId)
 		return
 	}
 	p := v.(*Progress)
-	// Ensure Names slice exists — DB may not have persisted it.
-	if p.Names == nil {
-		p.Names = &[]string{}
-	}
-	completed := p.Progrss
 
 	if param.keyResolver == nil {
 		param.keyResolver = newHlsKeyResolver(param.playListUrl, param.headers)
 	}
-	resolver := param.keyResolver
-
-	// EXT-X-KEY applies to every following segment until the next tag, and
-	// the parser only attaches it to the segment right after the tag, so
-	// carry the last seen key forward (seeded on resume via inheritedKey).
-	currentKey := param.inheritedKey
+	seg := param.playList.Segments
+	sources := segmentSources(param.playList)
+	dir := network.SanitizeFolderPath(param.filePath)
 
 	failTask := func(msg string) {
+		// A paused or cancelled task already has its status.
+		if ctx.Err() != nil {
+			return
+		}
 		log.Printf("HLS task %d failed: %s", taskId, msg)
+		// The links may have expired: a retry reads the playlist again.
+		param.playList = nil
 		p.Status = Failed
 		p.Error = msg
 		p.SyncDB()
 	}
 
-	for i, s := range seg {
-
-		select {
-		case <-ctx.Done():
-			log.Printf("HLS download task %d canceled", taskId)
-			return
-		default:
-		}
-
-		if s.Key != nil {
-			currentKey = s.Key
-		}
-
-		// Define the file name. Resolve the REAL segment target (a proxy URL
-		// carries the original .ts/.m4s extension in its __u param) so the
-		// written chunk keeps the correct container extension instead of a
-		// garbled proxy placeholder like .ts?__u=....
-		name := fmt.Sprintf("%d%s", i+completed, path.Ext(network.ProxyURLTargetName(s.URI)))
-		fileName := filepath.Join(param.filePath, network.SanitizeFilename(name))
-		p.CurrentDownloading = fileName
-
-		// Download the segment
-		url := parsePath(param.playListUrl, s.URI)
-		body, e := fetchHlsResource(url, param.headers)
-		if e != nil {
-			failTask(fmt.Sprintf("segment %d: %v", i+completed, e))
+	names, missing := scanSegments(dir, len(seg))
+	for pass := 0; len(missing) > 0; pass++ {
+		if pass == maxSegmentPasses {
+			failTask(fmt.Sprintf("%d of %d segments are still missing or damaged, first: segment %d",
+				len(missing), len(seg), missing[0]))
 			return
 		}
+		onDisk := names
+		p.Total = len(seg)
+		p.Progrss = len(onDisk)
+		p.Names = &onDisk
 
-		// Decrypt segment if needed
-		keyBytes, e := resolver.resolve(currentKey)
-		if e != nil {
-			failTask(fmt.Sprintf("segment %d: %v", i+completed, e))
-			return
-		}
-		if keyBytes != nil {
-			body, e = hlsDecrypt(body, keyBytes, getIV(currentKey, s.SeqId))
-			if e != nil {
-				failTask(fmt.Sprintf("segment %d: decrypt failed: %v", i+completed, e))
+		for _, i := range missing {
+			if ctx.Err() != nil {
+				log.Printf("HLS download task %d canceled", taskId)
 				return
 			}
-		}
 
-		// Save the segment to file
-		if err := network.SaveFile(fileName, &body); err != nil {
-			failTask(fmt.Sprintf("segment %d: save failed: %v", i+completed, err))
-			return
-		}
+			// Define the file name. Resolve the REAL segment target (a proxy URL
+			// carries the original .ts/.m4s extension in its __u param) so the
+			// written chunk keeps the correct container extension instead of a
+			// garbled proxy placeholder like .ts?__u=....
+			name := fmt.Sprintf("%d%s", i, path.Ext(network.ProxyURLTargetName(seg[i].URI)))
+			fileName := filepath.Join(dir, network.SanitizeFilename(name))
+			p.CurrentDownloading = fileName
 
-		// Update status
-		p.Progrss++
-		*p.Names = append(*p.Names, fileName)
-		p.SyncDB()
-		log.Println("Downloaded segment:", url, "to", fileName)
+			body, e := param.fetchSegment(i, sources[i])
+			if ctx.Err() != nil {
+				log.Printf("HLS download task %d canceled", taskId)
+				return
+			}
+			if e != nil {
+				failTask(fmt.Sprintf("segment %d: %v", i, e))
+				return
+			}
+
+			// The damaged copy may carry another extension.
+			if old, ok := segmentFiles(dir)[i]; ok && old != fileName {
+				_ = os.Remove(old)
+			}
+			if err := saveSegment(fileName, body); err != nil {
+				failTask(fmt.Sprintf("segment %d: save failed: %v", i, err))
+				return
+			}
+
+			p.Progrss++
+			p.SyncDB()
+			log.Println("Downloaded segment:", seg[i].URI, "to", fileName)
+		}
+		names, missing = scanSegments(dir, len(seg))
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
+	p.Names = &names
+	p.Total = len(seg)
+	p.Progrss = len(seg)
 	p.Status = Converting
 	p.Error = ""
 	p.SyncDB()
@@ -376,47 +488,43 @@ func resumeHlsTask(taskId int) error {
 	}
 
 	sv, _ := statusMap.Load(taskId)
-	completed := sv.(*Progress).Progrss
+	p := sv.(*Progress)
 
-	// After a backend restart the parsed playList is nil (not persisted in DB).
-	// Re-fetch the m3u8 playlist from the stored URL so we can resume.
+	// The parsed playList is nil after a backend restart (it is not persisted)
+	// and after a failure: fetch it from the stored URL.
 	if hlsTaskParam.playList == nil {
 		playList, e := fetchPlaylistFunc(hlsTaskParam.playListUrl, hlsTaskParam.headers)
 		if e != nil {
 			return fmt.Errorf("task %d: %w", taskId, e)
 		}
+		if p.Total > 0 && p.Total != len(playList.Segments) {
+			// Not the list the files on disk belong to.
+			log.Printf("HLS task %d: playlist changed from %d to %d segments, starting over",
+				taskId, p.Total, len(playList.Segments))
+			dir := network.SanitizeFolderPath(hlsTaskParam.filePath)
+			clearSegments(dir)
+			claimSegmentFolder(dir, hlsTaskParam.playListUrl, playList)
+		}
 		hlsTaskParam.playList = playList
 		// Keys/IVs are resolved lazily per segment by the resolver, so no
 		// upfront key download is needed after a restart.
 		hlsTaskParam.keyResolver = newHlsKeyResolver(hlsTaskParam.playListUrl, hlsTaskParam.headers)
+		hlsTaskParam.inits = nil
 	}
 
-	seg := hlsTaskParam.playList.Segments
-	if completed >= len(seg) {
-		// All segments were already downloaded — skip to converting.
-		sp, _ := statusMap.Load(taskId)
-		p := sp.(*Progress)
-		// Ensure Names are populated for the frontend to run FFmpeg.
-		// After a restart, Names are rebuilt by verifyHlsProgress, but
-		// this path is also hit when the user resumes a Converting task
-		// that already has all segments on disk.
-		if p.Names == nil || len(*p.Names) == 0 {
-			verifyHlsProgress(p)
-		}
+	p.Error = ""
+	total := len(hlsTaskParam.playList.Segments)
+	names, missing := scanSegments(network.SanitizeFolderPath(hlsTaskParam.filePath), total)
+	p.Total = total
+	p.Progrss = len(names)
+	p.Names = &names
+	if len(missing) == 0 {
+		// Everything is on disk — skip to converting.
 		p.Status = Converting
 		p.SyncDB()
 		return nil
 	}
 
-	hlsTaskParam.playList.Segments = seg[completed:]
-	// Carry the last EXT-X-KEY seen before the resume point: segments that
-	// inherit a key have a nil .Key, so without this the resumed slice
-	// would be stored un-decrypted.
-	for _, s := range seg[:completed] {
-		if s.Key != nil {
-			hlsTaskParam.inheritedKey = s.Key
-		}
-	}
 	startDownloadTask(hlsTaskParam, downloadSegment)
 	return nil
 }
@@ -456,8 +564,8 @@ type HlsTaskParam struct {
 	headers     map[string]string
 	playListUrl string
 	keyResolver *hlsKeyResolver
-	// inheritedKey is the last EXT-X-KEY active at the resume point.
-	inheritedKey *m3u8.Key
+	// inits caches the EXT-X-MAP headers of fragmented-MP4 playlists.
+	inits map[string][]byte
 }
 
 // A Multiple response Json for hls that can be used on master playlist and media playlist
