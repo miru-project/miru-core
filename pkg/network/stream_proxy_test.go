@@ -3,6 +3,8 @@ package network
 import (
 	"strings"
 	"testing"
+
+	"github.com/miru-project/miru-core/config"
 )
 
 func TestResolveProxyTarget(t *testing.T) {
@@ -63,5 +65,14 @@ func TestBuildProxyURLRoundTrip(t *testing.T) {
 	got, _ := ResolveProxyTarget(proxy)
 	if got != target {
 		t.Fatalf("round trip = %q; want %q", got, target)
+	}
+}
+
+func TestProxyOriginFollowsConfiguredPort(t *testing.T) {
+	old := config.Global.Port
+	t.Cleanup(func() { config.Global.Port = old })
+	config.Global.Port = "3100"
+	if got := ProxyOrigin(); got != "http://127.0.0.1:3100" {
+		t.Errorf("ProxyOrigin() = %q, want the configured port", got)
 	}
 }

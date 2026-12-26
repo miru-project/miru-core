@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/miru-project/miru-core/config"
 	"github.com/miru-project/miru-core/pkg/db"
 	"github.com/valyala/fasthttp"
 )
@@ -220,12 +221,16 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 }
 // ProxyOrigin returns the scheme+host of the local stream proxy (e.g.
 // "http://127.0.0.1:3000"). It is derived from the app's Core host setting
-// and falls back to the default local development host when unset so tests
-// and local runs work without configuration.
+// and falls back to localhost on the configured HTTP port, so the URLs stay
+// on this core when another Miru app owns the default port.
 func ProxyOrigin() string {
 	host, _ := db.GetAPPSetting("CoreHost")
 	if host == "" {
-		return "http://127.0.0.1:3000"
+		port := config.Global.Port
+		if port == "" {
+			port = "3000"
+		}
+		return "http://127.0.0.1:" + port
 	}
 	return "http://" + host
 }

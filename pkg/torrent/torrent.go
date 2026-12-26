@@ -2,6 +2,7 @@ package torrent
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -33,16 +34,41 @@ var (
 func Init() {
 	DataDir = config.Global.BTDataDir
 
-	cc := torrent.NewDefaultClientConfig()
-	cc.DataDir = DataDir
-	cc.NoUpload = false
-	client, e := torrent.NewClient(cc)
-	BTClient = client
-	if e != nil {
-		logger.Fatal(e)
+	client, err := newClient(defaultListenPort)
+	if err != nil {
+		// Torrents are one feature of the core: report it and boot without
+		// them. The core lives inside the app's process, so exiting here
+		// would close the whole app.
+		logger.Println("Torrent client unavailable: ", err)
+		return
 	}
+	BTClient = client
 
 	go syncProgress()
+}
+
+// defaultListenPort is the BitTorrent port tried first.
+const defaultListenPort = 42069
+
+var errNoClient = errors.New("torrent client is not available")
+
+// newClient opens a client on port, or on a port the OS picks when that one
+// cannot be opened. A second Miru app on the device (a debug build beside the
+// release one) already holds the default port.
+func newClient(port int) (*torrent.Client, error) {
+	open := func(port int) (*torrent.Client, error) {
+		cc := torrent.NewDefaultClientConfig()
+		cc.DataDir = DataDir
+		cc.NoUpload = false
+		cc.ListenPort = port
+		return torrent.NewClient(cc)
+	}
+	client, err := open(port)
+	if err == nil {
+		return client, nil
+	}
+	logger.Printf("torrent port %d unavailable, using a free one: %v", port, err)
+	return open(0)
 }
 
 func syncProgress() {
@@ -65,6 +91,9 @@ func syncProgress() {
 }
 
 func TorrentStatus() torrent.ClientStats {
+	if BTClient == nil {
+		return torrent.ClientStats{}
+	}
 	return BTClient.Stats()
 }
 
@@ -78,6 +107,9 @@ func AddMagnet(magnet string, title string, pkg string) (result.TorrentDetailRes
 }
 
 func FetchMagnet(magnet string) (*torrent.Torrent, error) {
+	if BTClient == nil {
+		return nil, errNoClient
+	}
 	t, err := BTClient.AddMagnet(magnet)
 	if err != nil {
 		return nil, err
@@ -96,6 +128,9 @@ func AddTorrent(link string, title string, pkg string) (result.TorrentDetailResu
 }
 
 func FetchTorrent(link string) (*torrent.Torrent, error) {
+	if BTClient == nil {
+		return nil, errNoClient
+	}
 	body, err := network.Request[[]byte](link, &network.RequestOptions{}, network.ReadAll)
 	if err != nil {
 		return nil, err
