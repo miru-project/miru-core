@@ -2,13 +2,16 @@ package download
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	log "github.com/miru-project/miru-core/pkg/logger"
-	"github.com/valyala/fasthttp"
 
 	"github.com/miru-project/miru-core/pkg/network"
 )
@@ -22,7 +25,7 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 	// use path.Base of that. This fixes the long/garbled file name bug where
 	// path.Base(proxyURL) returned the whole query string glued onto the
 	// placeholder name.
-	fileName := filepath.Join(filePath, network.ProxyURLTargetName(url))
+	fileName := filepath.Join(filePath, network.SanitizeFilename(network.ProxyURLTargetName(url)))
 
 	taskId := genTaskID()
 	p := &Progress{
@@ -37,6 +40,7 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 		Package:   pkg,
 		Key:       key,
 		URL:       []string{url},
+		Headers:   header,
 		SavePath:  fileName,
 		DetailUrl: detailUrl,
 		WatchUrl:  watchUrl,
@@ -45,14 +49,13 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 	p.SyncDB()
 
 	mp4Param := &Mp4TaskParam{
-		TaskParam:     TaskParam{taskID: taskId},
-		filePath:      fileName,
-		header:        header,
-		url:           url,
-		startingPoint: 0,
-		title:         title,
-		pkg:           pkg,
-		key:           key,
+		TaskParam: TaskParam{taskID: taskId},
+		filePath:  fileName,
+		header:    header,
+		url:       url,
+		title:     title,
+		pkg:       pkg,
+		key:       key,
 	}
 	taskParams.Store(taskId, mp4Param)
 
@@ -64,120 +67,139 @@ func downloadMp4(filePath string, url string, header map[string]string, title st
 }
 
 func downloadMp4Task(param *Mp4TaskParam, ctx context.Context) {
-
-	param.ctx = ctx
-	if _, e := network.Request[[]byte](param.url, &network.RequestOptions{Headers: param.header, Method: "GET"}, param.readAndSavePartial); e != nil {
-		log.Println("Error downloading mp4 file:", e)
-		statusMap.Store(param.taskID, &Progress{
-			TaskID: param.taskID,
-			Status: Failed,
-		})
+	err := param.transfer(ctx)
+	if ctx.Err() != nil {
+		// Paused, requeued or cancelled: whoever stopped the task has already
+		// recorded its new status.
+		log.Printf("Mp4 download task %d stopped", param.taskID)
 		return
 	}
-
-}
-func (t *Mp4TaskParam) readAndSavePartial(res *fasthttp.Response) ([]byte, error) {
-
-	var downloadedBytes int64 = t.startingPoint
-	const bufferSize = 1024 * 1024 // 1MB
-	buf := make([]byte, bufferSize)
-	taskId := t.taskID
-	ctx := t.ctx
-
-	totalBytes := int64(res.Header.ContentLength())
-	if rangeHeader := string(res.Header.Peek("Content-Range")); rangeHeader != "" {
-		var totalSize int64
-		if _, err := fmt.Sscanf(rangeHeader, "bytes %d-%d/%d",
-			new(int64), new(int64), &totalSize); err == nil {
-			totalBytes = totalSize
-		}
+	if err != nil {
+		log.Println("Error downloading mp4 file:", err)
+		failTask(param.taskID, err)
+		return
 	}
+	if v, ok := statusMap.Load(param.taskID); ok {
+		// The frontend moves the finished file and completes the task.
+		p := v.(*Progress)
+		p.Status = Converting
+		p.SyncDB()
+	}
+}
 
-	// Update the status. A cancel removes the entry from statusMap while this
-	// callback is in flight (the test suite SIGSEGV'd here under load: a nil
-	// interface deref), so a gone task means the caller just stops — the task
-	// no longer exists to record progress for.
-	v, ok := statusMap.Load(taskId)
+// progressInterval limits how often a transfer publishes and stores progress.
+const progressInterval = 500 * time.Millisecond
+
+// transfer downloads the file, continuing after the bytes already on disk.
+func (t *Mp4TaskParam) transfer(ctx context.Context) error {
+	v, ok := statusMap.Load(t.taskID)
 	if !ok {
-		return nil, nil
+		return nil // cancelled before it started
 	}
 	p := v.(*Progress)
-	p.Progrss = int(t.startingPoint)
-	p.Total = int(totalBytes)
-	p.Status = Downloading
-	p.SyncDB()
 
-	p.CurrentDownloading = t.filePath
-
-	var file *os.File
-	var err error
-
-	// Create new file at the first time
-	if t.isResuming {
-		file, err = os.OpenFile(t.filePath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
-	} else {
-		file, err = network.TouchFile(network.SanitizeFilename(t.filePath))
+	// The file, not the recorded progress, says where to continue. Without
+	// progress a file at this path is a leftover of something else.
+	var start int64
+	if p.Progrss > 0 {
+		if info, err := os.Stat(t.filePath); err == nil {
+			start = info.Size()
+		}
 	}
+	headers := make(map[string]string, len(t.header)+1)
+	for k, v := range t.header {
+		if !strings.EqualFold(k, "Range") {
+			headers[k] = v
+		}
+	}
+	if start > 0 {
+		headers["Range"] = fmt.Sprintf("bytes=%d-", start)
+	}
+
+	res, err := network.OpenStream(ctx, t.url, headers)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer res.Body.Close()
+
+	total := max(res.ContentLength, 0)
+	switch res.StatusCode {
+	case http.StatusOK:
+		start = 0 // the server sends the whole file, whatever was asked
+	case http.StatusPartialContent:
+		var from, to int64
+		if _, err := fmt.Sscanf(res.Header.Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &total); err != nil && total > 0 {
+			total += start // "bytes 5-9/*": the length is that of the rest
+		}
+		if from != start {
+			return fmt.Errorf("server continued at byte %d instead of %d", from, start)
+		}
+	case http.StatusRequestedRangeNotSatisfiable:
+		var size int64
+		if _, err := fmt.Sscanf(res.Header.Get("Content-Range"), "bytes */%d", &size); err == nil && size == start && start > 0 {
+			return nil // everything was already on disk
+		}
+		return fmt.Errorf("HTTP %d %s", res.StatusCode, http.StatusText(res.StatusCode))
+	default:
+		return fmt.Errorf("HTTP %d %s", res.StatusCode, http.StatusText(res.StatusCode))
+	}
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
+		return errors.New("the server returned a web page instead of a video")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(t.filePath), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(t.filePath, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
 	}
 	defer file.Close()
-
-	// Get decompressed reader to handle gzip, deflate, brotli, zstd
-	bodyReader, err := network.GetDecompressedReader(res)
-	if err != nil {
-		return nil, err
+	if err := file.Truncate(start); err != nil {
+		return err
 	}
-	defer res.CloseBodyStream()
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return err
+	}
 
+	p.CurrentDownloading = t.filePath
+	p.Error = ""
+	p.Status = Downloading
+	p.Total = int(total)
+	done := start
+	p.Progrss = int(done)
+	p.SyncDB()
+
+	buf := make([]byte, 256*1024)
+	last := time.Now()
 	for {
-		select {
-		case <-ctx.Done():
-			// Same race as the entry guard above: the task may have been
-			// cancelled and reaped before this goroutine observed the
-			// context. Nothing to record then — the task is gone.
-			if p, ok := statusMap.Load(taskId); ok {
-				p.(*Progress).Status = Canceled
-				p.(*Progress).SyncDB()
-			}
-			log.Printf("Mp4 download task %d canceled", taskId)
-			return nil, nil
-		default:
-			n, err := bodyReader.Read(buf)
-			// logger.Println(t.title, "Downloading", n, "bytes", downloadedBytes, "of", totalBytes)
-			if n > 0 {
-				_, writeErr := file.Write(buf[:n])
-				if writeErr != nil {
-					return nil, writeErr
-				}
-				downloadedBytes += int64(n)
-				if p, ok := statusMap.Load(taskId); ok {
-					p.(*Progress).Progrss = int(downloadedBytes)
-					p.(*Progress).SyncDB()
-				}
-				// log.Printf("\rDownloading... %d%% complete", 100*downloadedBytes/totalBytes)
-			}
-
-			if err == io.EOF {
-				if p, ok := statusMap.Load(taskId); ok {
-					p.(*Progress).Status = Converting
-					p.(*Progress).SyncDB()
-				}
-				return nil, nil
-			}
-
-			if err != nil {
-				if p, ok := statusMap.Load(taskId); ok {
-					p.(*Progress).Status = Failed
-					p.(*Progress).SyncDB()
-				}
-				return nil, err
-			}
-
+		n, readErr := res.Body.Read(buf)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-
+		if n > 0 {
+			if _, err := file.Write(buf[:n]); err != nil {
+				return err
+			}
+			done += int64(n)
+			p.Progrss = int(done) // current even when a pause stores it
+			if time.Since(last) >= progressInterval {
+				last = time.Now()
+				p.SyncDB()
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
 	}
-
+	if total > 0 && done != total {
+		return fmt.Errorf("received %d of %d bytes", done, total)
+	}
+	p.Total = int(done)
+	return file.Close()
 }
 
 func resumeMp4Task(taskId int) error {
@@ -192,17 +214,6 @@ func resumeMp4Task(taskId int) error {
 		return fmt.Errorf("task %d is not a mp4 task", taskId)
 	}
 
-	sv, _ := statusMap.Load(taskId)
-	completed := sv.(*Progress).Progrss
-
-	if mp4TaskParam.header == nil {
-		mp4TaskParam.header = make(map[string]string)
-	}
-
-	mp4TaskParam.header["Range"] = fmt.Sprintf("bytes=%d-", completed)
-	mp4TaskParam.startingPoint = int64(completed)
-	mp4TaskParam.isResuming = true
-
 	startDownloadTask(mp4TaskParam, downloadMp4Task)
 
 	return nil
@@ -210,13 +221,10 @@ func resumeMp4Task(taskId int) error {
 
 type Mp4TaskParam struct {
 	TaskParam
-	filePath      string
-	header        map[string]string
-	url           string
-	startingPoint int64
-	ctx           context.Context
-	isResuming    bool
-	title         string
-	pkg           string
-	key           string
+	filePath string
+	header   map[string]string
+	url      string
+	title    string
+	pkg      string
+	key      string
 }

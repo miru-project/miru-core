@@ -139,63 +139,11 @@ func (a *jarAdapter) GetAllCookies() map[string][]*fhttp.Cookie {
 // browser-impersonating HTTP client. The persistent cookie jar is shared with
 // the fasthttp client (via tlsJar) so cookies survive across both transports.
 func requestWithTLSClient(requrl string, option *RequestOptions) (Response[string], error) {
-	cfg := option.TLSConfig
-
-	// Resolve the browser-impersonation profile. An empty profile falls back to
-	// the tls-client default (Chrome).
-	clientProfile, ok := tls_profiles.MappedTLSClients[cfg.Profile]
-	if !ok {
-		clientProfile = tls_profiles.DefaultClientProfile
-	}
-
-	options := []tls_client.HttpClientOption{
-		tls_client.WithCookieJar(&jarAdapter{inner: jar}),
-		tls_client.WithClientProfile(clientProfile),
-		tls_client.WithTimeoutSeconds(getTimeoutSeconds(option)),
-	}
-
-	if proxy := getProxyURL(option); proxy != "" && proxyEnabled() {
-		options = append(options, tls_client.WithProxyUrl(proxy))
-	}
-
-	if cfg.DisableRedirect {
-		options = append(options, tls_client.WithNotFollowRedirects())
-	}
-
-	if cfg.InsecureSkipVerify {
-		options = append(options, tls_client.WithInsecureSkipVerify())
-	}
-
-	client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
+	client, req, err := newTLSRequest(requrl, option, getTimeoutSeconds(option))
 	if err != nil {
 		return Response[string]{}, err
 	}
 	defer client.CloseIdleConnections()
-
-	// Percent-encode any non-ASCII byte in the request target, exactly like
-	// the plain fasthttp transport does (Cloudflare answers 400 for raw
-	// multi-byte UTF-8 in the request line; extensions interpolate raw
-	// keywords into search URLs).
-	requrl = encodeNonASCIIRequestURI(requrl)
-	req, err := fhttp.NewRequest(checkRequestMethod(option.Method), requrl, readerForBody(option))
-	if err != nil {
-		return Response[string]{}, err
-	}
-
-	for k, v := range option.Headers {
-		req.Header.Set(k, v)
-	}
-	if req.Header.Get("User-Agent") == "" {
-		// The caller's User-Agent header (already set above) wins. Otherwise
-		// use the TLS profile's own UA when one is known, falling back to a
-		// same-browser-family UA so the header never contradicts the JA3/JA4
-		// fingerprint being sent.
-		ua := cfg.UserAgent
-		if ua == "" {
-			ua = coherentUserAgent(cfg.Profile)
-		}
-		req.Header.Set("User-Agent", ua)
-	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -222,6 +170,68 @@ func requestWithTLSClient(requrl string, option *RequestOptions) (Response[strin
 		StatusCode: nhResp.StatusCode,
 		Headers:    headers,
 	}, nil
+}
+
+// newTLSRequest prepares a browser-impersonating client and its request. The
+// timeout covers the whole response; 0 sets none.
+func newTLSRequest(requrl string, option *RequestOptions, timeoutSeconds int) (tls_client.HttpClient, *fhttp.Request, error) {
+	cfg := option.TLSConfig
+
+	// Resolve the browser-impersonation profile. An empty profile falls back to
+	// the tls-client default (Chrome).
+	clientProfile, ok := tls_profiles.MappedTLSClients[cfg.Profile]
+	if !ok {
+		clientProfile = tls_profiles.DefaultClientProfile
+	}
+
+	options := []tls_client.HttpClientOption{
+		tls_client.WithCookieJar(&jarAdapter{inner: jar}),
+		tls_client.WithClientProfile(clientProfile),
+		tls_client.WithTimeoutSeconds(timeoutSeconds),
+	}
+
+	if proxy := getProxyURL(option); proxy != "" && proxyEnabled() {
+		options = append(options, tls_client.WithProxyUrl(proxy))
+	}
+
+	if cfg.DisableRedirect {
+		options = append(options, tls_client.WithNotFollowRedirects())
+	}
+
+	if cfg.InsecureSkipVerify {
+		options = append(options, tls_client.WithInsecureSkipVerify())
+	}
+
+	client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Percent-encode any non-ASCII byte in the request target, exactly like
+	// the plain fasthttp transport does (Cloudflare answers 400 for raw
+	// multi-byte UTF-8 in the request line; extensions interpolate raw
+	// keywords into search URLs).
+	requrl = encodeNonASCIIRequestURI(requrl)
+	req, err := fhttp.NewRequest(checkRequestMethod(option.Method), requrl, readerForBody(option))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for k, v := range option.Headers {
+		req.Header.Set(k, v)
+	}
+	if req.Header.Get("User-Agent") == "" {
+		// The caller's User-Agent header (already set above) wins. Otherwise
+		// use the TLS profile's own UA when one is known, falling back to a
+		// same-browser-family UA so the header never contradicts the JA3/JA4
+		// fingerprint being sent.
+		ua := cfg.UserAgent
+		if ua == "" {
+			ua = coherentUserAgent(cfg.Profile)
+		}
+		req.Header.Set("User-Agent", ua)
+	}
+	return client, req, nil
 }
 
 // netHTTPResponseFromFhttp converts a bogdanfinn/fhttp response into a standard
@@ -511,30 +521,6 @@ func ReadAll(res *fasthttp.Response) ([]byte, error) {
 		}
 	}
 	return body, nil
-}
-
-// GetDecompressedReader returns an io.Reader that automatically decompresses the response body
-// based on the Content-Encoding header. Supports gzip, deflate, brotli, and zstd.
-func GetDecompressedReader(res *fasthttp.Response) (io.Reader, error) {
-	contentEncoding := string(res.Header.Peek("Content-Encoding"))
-	bodyStream := res.BodyStream()
-
-	switch contentEncoding {
-	case "gzip":
-		return gzip.NewReader(bodyStream)
-	case "deflate":
-		return zlib.NewReader(bodyStream)
-	case "br":
-		return brotli.NewReader(bodyStream), nil
-	case "zstd":
-		decoder, err := zstd.NewReader(bodyStream)
-		if err != nil {
-			return nil, err
-		}
-		return decoder, nil
-	default:
-		return bodyStream, nil
-	}
 }
 
 type StringOrBytes interface {

@@ -16,6 +16,7 @@ import (
 	entDownload "github.com/miru-project/miru-core/ent/download"
 	"github.com/miru-project/miru-core/ext"
 	"github.com/miru-project/miru-core/pkg/db"
+	errorhandle "github.com/miru-project/miru-core/pkg/errorHandle"
 	miruTorrent "github.com/miru-project/miru-core/pkg/torrent"
 	"github.com/miru-project/miru-core/proto/generate/proto"
 )
@@ -632,10 +633,32 @@ func startDownloadTask[T TaskParamInterface](param T, taskFunc func(param T, ctx
 
 	go func() {
 		defer cancel()
-		taskFunc(param, ctx)
+		func() {
+			// The core runs inside the app: a panic here would close it.
+			defer func() {
+				if r := recover(); r != nil {
+					errorhandle.LogCrash(r, fmt.Sprintf("download task %d", taskId))
+					failTask(taskId, fmt.Errorf("internal error: %v", r))
+				}
+			}()
+			taskFunc(param, ctx)
+		}()
 		tasks.Delete(taskId)
 		scheduleDownloads()
 	}()
+}
+
+// failTask marks a task Failed with the reason the user sees. Everything else
+// about the task is kept, so it can be retried.
+func failTask(taskId int, err error) {
+	v, ok := statusMap.Load(taskId)
+	if !ok {
+		return
+	}
+	p := v.(*Progress)
+	p.Status = Failed
+	p.Error = err.Error()
+	p.SyncDB()
 }
 
 // Check if the path is absolute or relative. For path in hls playlist, it can be either
