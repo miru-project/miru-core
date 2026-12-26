@@ -2,10 +2,9 @@ package router
 
 import (
 	"fmt"
-	"net"
+	"sync"
 
 	fasthttp_router "github.com/fasthttp/router"
-	"github.com/miru-project/miru-core/config"
 	errorhandle "github.com/miru-project/miru-core/pkg/errorHandle"
 	"github.com/miru-project/miru-core/pkg/grpc"
 	"github.com/miru-project/miru-core/pkg/logger"
@@ -34,38 +33,20 @@ func InitRouter(app *fasthttp_router.Router) {
 
 }
 
-// startListening serves HTTP on the transport the gRPC side resolved, plus a
-// localhost TCP fallback whenever the primary is a UDS. The frontend's HTTP
-// consumers (the /proxy stream wrapper, /torrent/data) pick the same endpoint
-// shape the gRPC channel uses, and the fallback keeps them alive when a UDS
-// endpoint cannot be opened. Serve blocks on the primary listener.
+// startListening serves HTTP on every endpoint of the configured transport and
+// blocks while any of them is up.
 func startListening(app *fasthttp_router.Router) {
-	t := grpc.ResolveTransport()
-	endpoint := t.HTTPEndpoint()
-
 	handler := panicGuard(app)
-
-	ln, err := t.Listen(endpoint)
-	if err != nil {
-		errorhandle.PanicF("Can't listen on %q: %s", endpoint, err)
+	var wg sync.WaitGroup
+	for _, ln := range grpc.ListenHTTP() {
+		wg.Go(func() {
+			defer errorhandle.RecoverLog("http.serve")
+			if err := fasthttp.Serve(ln, handler); err != nil {
+				logger.Printf("HTTP stopped on %s: %v", ln.Addr(), err)
+			}
+		})
 	}
-	if t.Kind() != grpc.TransportTCP {
-		tcpLn, tcpErr := net.Listen("tcp", "127.0.0.1:"+config.Global.Port)
-		if tcpErr != nil {
-			logger.Println("HTTP TCP fallback unavailable: ", tcpErr)
-		} else {
-			go func() {
-				defer errorhandle.RecoverLog("http.fallback-serve")
-				logger.Println("HTTP TCP fallback started on ", tcpLn.Addr())
-				_ = fasthttp.Serve(tcpLn, handler)
-			}()
-		}
-	}
-
-	logger.Println("HTTP Server started on ", endpoint)
-	if e := fasthttp.Serve(ln, handler); e != nil {
-		errorhandle.PanicF("Can't serve on host %q: %s", endpoint, e)
-	}
+	wg.Wait()
 }
 
 // panicGuard wraps the router with the per-request recovery: a bad request

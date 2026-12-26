@@ -3,7 +3,6 @@ package grpc
 import (
 	"context"
 	"fmt"
-	"net"
 	"strconv"
 	"sync"
 	"time"
@@ -151,43 +150,17 @@ func StartServer() {
 	// Go/Scriggo extension out of the UI until the app was restarted.
 	wireExtensionUpdateCallbacks()
 
-	// One server, every configured transport. The address selects the primary
-	// endpoint (TCP, a UDS path, or "@name" for the abstract namespace); TCP on
-	// the configured port ALWAYS also listens so a UDS client that fails to
-	// connect — a vendor kernel without abstract sockets, a sandbox denying
-	// them, a stale socket file — can fall back to localhost without a
-	// restart. Serve blocks on the primary listener; the fallback runs in a
-	// goroutine with the same server so either transport reaches every RPC.
-	t := ResolveTransport()
-	endpoint, err := t.GRPCEndpoint()
-	if err != nil {
-		logger.Printf("gRPC endpoint: %v — falling back to TCP", err)
-		endpoint = "127.0.0.1:" + config.Global.GRPCPort
-		t = Transport{kind: TransportTCP, base: "127.0.0.1"}
+	// One server behind every endpoint, so each of them reaches every RPC.
+	var wg sync.WaitGroup
+	for _, lis := range ListenGRPC() {
+		wg.Go(func() {
+			defer errorhandle.RecoverLog("grpc.serve")
+			if err := s.Serve(lis); err != nil {
+				logger.Printf("gRPC stopped on %s: %v", lis.Addr(), err)
+			}
+		})
 	}
-	lis, err := t.Listen(endpoint)
-	if err != nil {
-		logger.Printf("failed to listen for gRPC on %s: %v", endpoint, err)
-		return
-	}
-
-	if t.kind != TransportTCP {
-		tcpLis, tcpErr := net.Listen("tcp", "127.0.0.1:"+config.Global.GRPCPort)
-		if tcpErr != nil {
-			logger.Printf("gRPC TCP fallback unavailable: %v", tcpErr)
-		} else {
-			go func() {
-				defer errorhandle.RecoverLog("grpc.fallback-serve")
-				logger.Printf("gRPC TCP fallback listening at %v", tcpLis.Addr())
-				_ = s.Serve(tcpLis)
-			}()
-		}
-	}
-
-	logger.Printf("gRPC server listening at %s (%s)", t.String(), Name(t.kind))
-	if err := s.Serve(lis); err != nil {
-		errorhandle.PanicF("failed to serve gRPC: %v", err)
-	}
+	wg.Wait()
 }
 
 // Helpers

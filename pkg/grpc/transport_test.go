@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/miru-project/miru-core/config"
@@ -156,6 +157,53 @@ func TestListenUnixStaleSocketRemoved(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	conn.Close()
+}
+
+func TestListenUnixKeepsLiveSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "t.sock")
+	tr := Transport{kind: TransportUnix, base: sock}
+	first, err := tr.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if second, err := tr.Listen(sock); err == nil {
+		second.Close()
+		t.Fatal("a second core took over a socket that is in use")
+	}
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("the first core lost its socket: %v", err)
+	}
+	conn.Close()
+}
+
+func TestListenOpensAbstractThenFileThenTCP(t *testing.T) {
+	dir := t.TempDir()
+	withConfig(t, "abstract", "127.0.0.1", "miru-order.sock", filepath.Join(dir, "extensions"), "0", "0")
+	kinds := func(listeners []net.Listener) (got []string) {
+		for _, l := range listeners {
+			got = append(got, l.Addr().Network()+":"+l.Addr().String())
+			l.Close()
+		}
+		return got
+	}
+	got := kinds(ListenGRPC())
+	if len(got) != 3 || got[0] != "unix:@miru-order.sock-grpc" ||
+		got[1] != "unix:"+filepath.Join(dir, "miru-order.sock.grpc") ||
+		!strings.HasPrefix(got[2], "tcp:127.0.0.1:") {
+		t.Errorf("gRPC endpoints = %v, want abstract, file, tcp", got)
+	}
+
+	// One taken endpoint must not cost the others.
+	held, err := net.Listen("unix", "@miru-order.sock-http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if got := kinds(ListenHTTP()); len(got) != 2 {
+		t.Errorf("HTTP endpoints with abstract taken = %v, want file and tcp", got)
+	}
 }
 
 func TestListenTCPStillWorks(t *testing.T) {

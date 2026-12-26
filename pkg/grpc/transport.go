@@ -120,6 +120,9 @@ func abstractName() string {
 	if name == "." || name == string(filepath.Separator) {
 		name = "miru.sock"
 	}
+	if lockedPID != 0 {
+		name += "-" + strconv.Itoa(lockedPID)
+	}
 	return name
 }
 
@@ -187,6 +190,11 @@ func (t Transport) Listen(endpoint string) (net.Listener, error) {
 	name := endpoint
 	if t.kind == TransportUnix {
 		if fi, err := os.Stat(name); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			// Only a dead socket is stale: another core may be serving it.
+			if conn, err := net.Dial("unix", name); err == nil {
+				conn.Close()
+				return nil, fmt.Errorf("socket %s is in use by another core", name)
+			}
 			if err := os.Remove(name); err != nil {
 				return nil, fmt.Errorf("remove stale socket %s: %w", name, err)
 			}
@@ -195,6 +203,9 @@ func (t Transport) Listen(endpoint string) (net.Listener, error) {
 	lis, err := net.Listen("unix", name)
 	if err != nil {
 		return nil, err
+	}
+	if t.kind == TransportAbstract && lockedPID != 0 {
+		return pidListener{Listener: lis, pid: lockedPID}, nil
 	}
 	if t.kind == TransportUnix {
 		if err := os.Chmod(name, 0o660); err != nil {

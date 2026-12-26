@@ -26,10 +26,10 @@ type Config struct {
 	// Transport selects how the servers listen: "tcp" binds the classic
 	// host:port pair, "unix" binds Unix domain sockets at
 	// <UDSAddress>.grpc/.http (the app-private dir walls them off with DAC
-	// + SELinux — the safer default on Android/Linux), "abstract" binds
-	// Linux abstract-namespace sockets ("@<base>-grpc"/"-http"). Every
-	// non-TCP transport ALSO keeps the TCP listener on Port/GRPCPort as a
-	// fallback, so a UDS that fails to open or connect never leaves the app
+	// + SELinux), "abstract" (the default on Android/Linux) binds Linux
+	// abstract-namespace sockets ("@<base>-grpc"/"-http") and the file
+	// sockets. Every non-TCP transport ALSO keeps the TCP listener on
+	// Port/GRPCPort as a fallback, so a UDS that fails to open or connect never leaves the app
 	// without a backend.
 	Transport string `json:"transport"`
 	// UDSAddress is the Unix-socket endpoint base when Transport is not tcp:

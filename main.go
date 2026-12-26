@@ -4,8 +4,10 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/miru-project/miru-core/binary"
+	"github.com/miru-project/miru-core/pkg/grpc"
 )
 
 import "C"
@@ -34,6 +36,10 @@ func main() {
 	}
 }
 
+// bootOnce keeps one core per process. On Android the Flutter engine can be
+// recreated while the process, and the core in it, keeps running.
+var bootOnce sync.Once
+
 //export initDyLib
 func initDyLib(configPath *C.char) {
 	configPathStr := C.GoString(configPath)
@@ -49,5 +55,9 @@ func initDyLib(configPath *C.char) {
 	if dir := filepath.Dir(configPathStr); dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 	}
-	go binary.InitProgram(&configPathStr)
+	bootOnce.Do(func() {
+		// The app and the core share this process.
+		grpc.LockToPID(os.Getpid())
+		go binary.InitProgram(&configPathStr)
+	})
 }
