@@ -3864,6 +3864,7 @@ func init() {
 	decs["Magnet"] = runtime_2.Magnet
 	decs["MiruStateGet"] = runtime_2.MiruStateGet
 	decs["MiruStatePut"] = runtime_2.MiruStatePut
+	decs["MiruTrace"] = runtime_2.MiruTrace
 	decs["MultiSelectBuilder"] = reflect.TypeFor[runtime_2.MultiSelectBuilder]()
 	decs["MultiSelectFilter"] = reflect.TypeFor[runtime_2.MultiSelectFilter]()
 	decs["NewFilterSelection"] = runtime_2.NewFilterSelection

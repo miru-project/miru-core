@@ -6,39 +6,85 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime/debug"
+	"strconv"
+	"strings"
 
 	"github.com/miru-project/miru-core/pkg/extension"
+	"github.com/miru-project/miru-core/pkg/extension/golang/runtime"
 	"github.com/open2b/scriggo"
 	"github.com/open2b/scriggo/native"
 )
 
 var packages native.Packages
 
-// withStackTrace annotates a Scriggo VM / extension Go error with a stack trace
-// so failures surfaced to callers (and ultimately the gRPC layer) are
-// debuggable. Without this, extension errors arrive as bare strings (for
-// example "expected a map or struct, got slice") with no context about where
-// they originated.
+// traceError turns a failure of the Scriggo VM into an [extension.TraceError]
+// holding the extension's own frames. The core's Go stack is never used: it
+// only shows the interpreter, not the extension.
 //
-// When the error is a *scriggo.PanicError (an unrecovered panic inside the
-// extension), the Scriggo interpreter call stack is used instead of the host Go
-// stack: it lists the extension's own inner function call chain (for example
-// Search -> fetchList -> parseItem), which is what an extension author needs to
-// locate the failing call. The host goroutine stack (debug.Stack) is only a
-// wrapper around the interpreter and is therefore not helpful here. For any
-// other error the host goroutine stack is attached as before.
-func withStackTrace(where string, err error) error {
+// pkg names the source file. traceID finds the returns recorded for this call,
+// and is empty when none were.
+func traceError(pkg, traceID string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var panicErr *scriggo.PanicError
-	if errors.As(err, &panicErr) {
-		if stack := panicErr.Stack(); stack != "" {
-			return fmt.Errorf("%s: %w\n%s", where, err, stack)
+	var traced *extension.TraceError
+	if errors.As(err, &traced) {
+		return err
+	}
+	file := pkg + ".go"
+	if pkg == "" {
+		file = "main.go"
+	}
+
+	var buildErr *scriggo.BuildError
+	if errors.As(err, &buildErr) {
+		return &extension.TraceError{
+			Err:  errors.New(buildErr.Message()),
+			Kind: extension.NotCompiled,
+			Frames: []extension.Frame{{
+				Func: pkg,
+				Pos:  fmt.Sprintf("%s:%d:%d", file, buildErr.Position().Line, buildErr.Position().Column),
+			}},
 		}
 	}
-	return fmt.Errorf("%s: %w\n%s", where, err, debug.Stack())
+
+	var panicErr *scriggo.PanicError
+	if errors.As(err, &panicErr) {
+		var frames []extension.Frame
+		if cause, ok := panicErr.Message().(error); ok {
+			frames = runtime.TraceOf(traceID, cause)
+		}
+		return &extension.TraceError{
+			Err:    err,
+			Kind:   extension.Panicked,
+			Frames: append(frames, panicFrames(panicErr, pkg, file)...),
+		}
+	}
+	return &extension.TraceError{Err: err, Frames: runtime.TraceOf(traceID, err)}
+}
+
+// panicFrames parses the interpreter's stack, a header line followed by pairs
+// of "pkg.Func()" and "\tpkg:line", innermost first.
+func panicFrames(p *scriggo.PanicError, pkg, file string) []extension.Frame {
+	lines := strings.Split(p.Stack(), "\n")
+	var frames []extension.Frame
+	for i := 1; i+1 < len(lines); i += 2 {
+		fn := strings.TrimSuffix(lines[i], "()")
+		line := lines[i+1][strings.LastIndex(lines[i+1], ":")+1:]
+		if n, err := strconv.Atoi(line); err != nil || n == 0 {
+			// The interpreter keeps no line for some instructions.
+			line = "?"
+			if pos := p.Position(); i == 1 && pos.Line > 0 {
+				line = strconv.Itoa(pos.Line)
+			}
+		}
+		if strings.HasSuffix(fn, ".") { // the interpreter does not name closures
+			n, _ := strconv.Atoi(line)
+			fn += closureAt(pkg, n)
+		}
+		frames = append(frames, extension.Frame{Func: fn, Pos: file + ":" + line})
+	}
+	return frames
 }
 
 // VM is the Scriggo/Go-subset extension runtime.
@@ -79,6 +125,9 @@ type Runtime struct {
 	// LoadExtension. It is kept so that specific functions exported by the
 	// extension can be invoked later with Call.
 	program *Program
+
+	// pkg is the loaded extension, for naming its file in traces.
+	pkg string
 }
 
 // NewRuntime creates a new Scriggo runtime.
@@ -127,6 +176,7 @@ func (r *Runtime) LoadExtension(ext *extension.Extension) error {
 	}
 
 	r.program = prog
+	r.pkg = ext.Pkg
 	return nil
 }
 
@@ -141,7 +191,7 @@ func (r *Runtime) Call(name string, args ...Value) (Value, error) {
 	}
 	res, err := r.program.program.Call(name, toAny(args)...)
 	if err != nil {
-		return nil, withStackTrace("scriggo call "+name, err)
+		return nil, traceError(r.pkg, "", err)
 	}
 	if len(res) == 0 {
 		return nil, nil
@@ -178,19 +228,32 @@ func NewScriggoVM(scriggoFile *Scriggofile) *ScriggoVM {
 // primitives (fmt.Print / Fetch) emit dev-dashboard events tagged with the
 // correct package. When pkg is empty the global packages map is used as-is.
 func (v *ScriggoVM) Compile(pkg string, name string, source any) (*Program, error) {
+	return v.compile(pkg, source, "")
+}
+
+// compile is Compile with the returned errors of the call traceID recorded
+// (trace_returns.go); an empty traceID records none.
+func (v *ScriggoVM) compile(pkg string, source any, traceID string) (*Program, error) {
 	var fsys scriggo.Files
 	switch s := source.(type) {
 	case string:
 		fsys = scriggo.Files{"main.go": []byte(s)}
-		if instrumented := instrumentStateCapture(pkg, s); instrumented != s {
+		traced := instrumentReturns(pkg, s, traceID)
+		for _, instrumented := range []string{
+			instrumentStateCapture(pkg, traced),
+			instrumentStateCapture(pkg, s),
+		} {
+			if instrumented == s || instrumented == string(fsys["main.go"]) {
+				continue
+			}
 			fsys["main.go"] = []byte(instrumented)
 			p, err := v.build(fsys, pkg)
 			if err == nil {
 				return &Program{program: p}, nil
 			}
-			log.Println("state-capture build failed for", pkg, "- compiling the uninstrumented source:", err)
-			fsys["main.go"] = []byte(s)
+			log.Println("instrumented build failed for", pkg, "- trying with less:", err)
 		}
+		fsys["main.go"] = []byte(s)
 	case scriggo.Files:
 		fsys = s
 	default:
@@ -199,7 +262,7 @@ func (v *ScriggoVM) Compile(pkg string, name string, source any) (*Program, erro
 
 	p, err := v.build(fsys, pkg)
 	if err != nil {
-		return nil, withStackTrace("scriggo build", err)
+		return nil, traceError(pkg, traceID, err)
 	}
 	return &Program{program: p}, nil
 }
@@ -222,7 +285,7 @@ func (v *ScriggoVM) Run(p *Program, opts *scriggo.RunOptions) (Value, error) {
 	}
 
 	if err := p.program.Run(options); err != nil {
-		return nil, withStackTrace("scriggo run", err)
+		return nil, traceError("", "", err)
 	}
 
 	return nil, nil

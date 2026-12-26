@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -75,6 +77,9 @@ func (c *TLSConfig) toNetwork() *network.TLSConfig {
 // falls back to the library default). When tls is nil the request goes through
 // the default fasthttp client. Both transports share the same persistent cookie
 // jar, so cookies survive across calls and across both transports.
+//
+// errStr is also set for an HTTP error status (4xx/5xx), so an extension that
+// checks only errStr does not go on to parse an error page.
 func Fetch(url, method string, headers map[string]string, body string, tls *TLSConfig) (respBody string, status int, errStr string) {
 	opts := &network.RequestOptions{
 		Headers: headers,
@@ -94,7 +99,11 @@ func Fetch(url, method string, headers map[string]string, body string, tls *TLSC
 	if err != nil {
 		return "", 0, err.Error()
 	}
-	return res.Body, res.StatusCode, ""
+	if res.StatusCode >= 400 {
+		// The body and status are still returned, for extensions that read them.
+		errStr = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", res.StatusCode, http.StatusText(res.StatusCode)))
+	}
+	return res.Body, res.StatusCode, errStr
 }
 
 // WebviewResponse is the result of OpenWebView: the raw response body, HTTP

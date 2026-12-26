@@ -77,7 +77,7 @@ func Mirror(pkg string, url string) *result.Result[string] {
 
 	res, e := rt.Mirror(pkg, url)
 	if e != nil {
-		return result.NewErrorResult(e.Error(), 500, "")
+		return result.NewFailure(e, 500, "")
 	}
 
 	switch v := res.(type) {
@@ -106,7 +106,7 @@ func Detail(pkg string, url string) *result.Result[*proto.ExtensionDetail] {
 func handleResult[T any](res T, e error) *result.Result[T] {
 	if e != nil {
 		var zero T
-		return result.NewErrorResult(e.Error(), 404, zero)
+		return result.NewFailure(e, 404, zero)
 	}
 
 	var zero T

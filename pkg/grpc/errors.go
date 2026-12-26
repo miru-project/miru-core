@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/miru-project/miru-core/pkg/extension"
 	"github.com/miru-project/miru-core/pkg/logger"
 	"github.com/miru-project/miru-core/pkg/result"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -49,12 +50,25 @@ func newAppError(err error, code codes.Code, op string) error {
 	if op != "" {
 		msg = fmt.Sprintf("%s: %s", op, msg)
 	}
+	var traced *extension.TraceError
+	if errors.As(err, &traced) {
+		// The extension failed, not the core: show the extension's own calls,
+		// and nothing when they are unknown.
+		entries := traced.TraceLines()
+		if len(entries) > 0 {
+			logger.Printf("[grpc] %s failed\n%s", op, strings.Join(entries, "\n"))
+		}
+		return statusWithStack(err, code, msg, entries)
+	}
 	return buildStatusError(err, code, msg, string(debug.Stack()))
 }
 
 func buildStatusError(err error, code codes.Code, msg string, rawStack string) error {
+	return statusWithStack(err, code, msg, stackEntries(rawStack))
+}
+
+func statusWithStack(err error, code codes.Code, msg string, entries []string) error {
 	st := status.New(code, truncateMessage(msg))
-	entries := stackEntries(rawStack)
 	if detailed, derr := st.WithDetails(&errdetails.DebugInfo{
 		Detail:       truncateMessage(msg),
 		StackEntries: entries,
@@ -260,8 +274,12 @@ func resultErr[T any](op string, res *result.Result[T]) error {
 	if msg == "" {
 		msg = "no message reported"
 	}
+	cause := fmt.Errorf("extension code %d: %s", res.Code, msg)
+	if res.Err != nil {
+		cause = fmt.Errorf("extension code %d: %w", res.Code, res.Err)
+	}
 	return newAppError(
-		fmt.Errorf("extension code %d: %s", res.Code, msg),
+		cause,
 		appStatus(res.Code),
 		op,
 	)

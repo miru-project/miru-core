@@ -4,7 +4,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"sync/atomic"
+
+	"github.com/miru-project/miru-core/pkg/extension/golang/runtime"
+	log "github.com/miru-project/miru-core/pkg/logger"
 )
+
+// callCount numbers the calls, so each finds its own recorded errors.
+var callCount atomic.Uint64
 
 // readExtensionPkgSource reads the source of an extension package from disk.
 func readExtensionPkgSource(pkg string) ([]byte, error) {
@@ -31,33 +40,36 @@ func readExtensionPkgSource(pkg string) ([]byte, error) {
 // Every call compiles its own VM and program (see below), so recovering here
 // cannot leave shared interpreter state corrupted.
 func callExtension(pkg, fn string, args ...any) (result any, err error) {
-	vm := NewScriggoVM(nil)
 	src, err := readExtensionPkgSource(pkg)
 	if err != nil {
 		return nil, err
 	}
 
-	prog, err := vm.Compile(pkg, pkg+"_"+fn, string(src))
+	traceID := strconv.FormatUint(callCount.Add(1), 10)
+	runtime.StartTrace(traceID)
+	defer runtime.EndTrace(traceID)
+
+	prog, err := NewScriggoVM(nil).compile(pkg, string(src), traceID)
 	if err != nil {
 		return nil, fmt.Errorf("compile extension %s: %w", pkg, err)
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			result, err = nil, withStackTrace(
-				"extension "+pkg+"."+fn,
-				fmt.Errorf("calling %s panicked: %v", fn, r),
-			)
+			// Not a panic of the extension's code: the core itself failed,
+			// so its stack is the useful one, in the log.
+			log.Printf("calling %s.%s panicked: %v\n%s", pkg, fn, r, debug.Stack())
+			result, err = nil, traceError(pkg, traceID, fmt.Errorf("calling %s panicked: %v", fn, r))
 		}
 	}()
 
 	res, err := prog.program.Call(fn, args...)
 	if err != nil {
-		return nil, withStackTrace("extension "+pkg+"."+fn, err)
+		return nil, traceError(pkg, traceID, err)
 	}
 	if len(res) >= 2 {
 		if e, ok := res[1].(error); ok && e != nil {
-			return nil, e
+			return nil, traceError(pkg, traceID, e)
 		}
 	}
 	if len(res) == 0 {
@@ -65,4 +77,3 @@ func callExtension(pkg, fn string, args ...any) (result any, err error) {
 	}
 	return res[0], nil
 }
-

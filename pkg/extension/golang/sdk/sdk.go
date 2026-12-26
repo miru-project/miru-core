@@ -143,7 +143,8 @@ var (
 )
 
 // Fetch performs a single HTTP request and returns the raw response body, the
-// HTTP status code, and an error string (empty on success). When tls is
+// HTTP status code, and an error string (empty on success; set for a failed
+// request and for a 4xx/5xx status). When tls is
 // non-nil the request is routed through the browser-impersonating tls-client
 // (e.g. Profile "chrome_133"); an empty Profile falls back to the library
 // default. See the host runtime for the full contract.

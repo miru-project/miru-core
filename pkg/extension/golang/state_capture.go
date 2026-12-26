@@ -8,6 +8,7 @@ import (
 	"go/printer"
 	"go/token"
 	"log"
+	"sort"
 	"strings"
 )
 
@@ -107,107 +108,85 @@ func instrumentStateCapture(pkgName, source string) string {
 	// save runs inline on every exit path instead. A call that PANICS (rather
 	// than returning) therefore does not capture -- the one divergence from
 	// the JavaScript runtime's capture-on-failure guarantee.
+	edits := sourceEdits{fset: fset}
 	injected := 0
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || fn.Body == nil || !miruEntryPoints[fn.Name.Name] {
 			continue
 		}
-		loadStmt := &ast.ExprStmt{
-			X: &ast.CallExpr{Fun: &ast.Ident{Name: miruGenPrefix + "state_load_all"}},
-		}
-		fn.Body.List = append([]ast.Stmt{loadStmt}, fn.Body.List...)
-		injectSaveCalls(fn)
+		edits.insert(fn.Body.Lbrace+1, " "+miruGenPrefix+"state_load_all(); ")
+		injectSaveCalls(&edits, source, fn)
 		injected++
 	}
 	if injected == 0 {
 		return source
 	}
-
-	if err := appendStateBridge(fset, file, pkgName, vars); err != nil {
-		log.Println("state capture: generating bridge for", pkgName, "failed:", err)
-		return source
-	}
-
-	var buf bytes.Buffer
-	if err := printer.Fprint(&buf, fset, file); err != nil {
-		return source
-	}
-	return buf.String()
+	edits.insert(file.Name.End(), fmt.Sprintf("; import %srt %q", miruGenPrefix, miruRuntimePkgPath))
+	return edits.apply(source) + "\n" + renderStateBridge(pkgName, fset, vars)
 }
 
-// saveCallStmt builds the state save call statement.
-func saveCallStmt() ast.Stmt {
-	return &ast.ExprStmt{X: &ast.CallExpr{Fun: &ast.Ident{Name: miruGenPrefix + "state_save_all"}}}
+// sourceEdits collects insertions into a source text. Inserting text without
+// newlines, instead of reprinting the syntax tree, keeps every line of the
+// extension where its author wrote it, so stack traces show the right line.
+type sourceEdits struct {
+	fset *token.FileSet
+	list []sourceEdit
+}
+
+type sourceEdit struct {
+	offset int
+	text   string
+}
+
+func (e *sourceEdits) insert(pos token.Pos, text string) {
+	e.list = append(e.list, sourceEdit{e.fset.Position(pos).Offset, text})
+}
+
+func (e *sourceEdits) apply(source string) string {
+	sort.SliceStable(e.list, func(i, j int) bool { return e.list[i].offset < e.list[j].offset })
+	var b strings.Builder
+	at := 0
+	for _, edit := range e.list {
+		b.WriteString(source[at:edit.offset])
+		b.WriteString(edit.text)
+		at = edit.offset
+	}
+	b.WriteString(source[at:])
+	return b.String()
 }
 
 // injectSaveCalls inserts the state save call before every return statement of
 // the entry point (at any nesting depth), and at the end of the body when the
 // function can complete without a return statement (no results).
-func injectSaveCalls(fn *ast.FuncDecl) {
-	var walkStmts func(list []ast.Stmt) []ast.Stmt
-	walkStmts = func(list []ast.Stmt) []ast.Stmt {
-		out := make([]ast.Stmt, 0, len(list)+1)
-		for _, st := range list {
-			switch s := st.(type) {
-			case *ast.ReturnStmt:
-				out = append(out, saveCallStmt(), s)
-				continue
-			case *ast.IfStmt:
-				s.Body = &ast.BlockStmt{List: walkStmts(s.Body.List)}
-				if s.Else != nil {
-					switch e := s.Else.(type) {
-					case *ast.BlockStmt:
-						e.List = walkStmts(e.List)
-					case *ast.IfStmt:
-						s.Else = walkStmts([]ast.Stmt{e})[0]
-					}
-				}
-			case *ast.ForStmt:
-				s.Body = &ast.BlockStmt{List: walkStmts(s.Body.List)}
-			case *ast.RangeStmt:
-				s.Body = &ast.BlockStmt{List: walkStmts(s.Body.List)}
-			case *ast.SwitchStmt:
-				for _, c := range s.Body.List {
-					if cc, ok := c.(*ast.CaseClause); ok {
-						cc.Body = walkStmts(cc.Body)
-					}
-				}
-			case *ast.TypeSwitchStmt:
-				for _, c := range s.Body.List {
-					if cc, ok := c.(*ast.CaseClause); ok {
-						cc.Body = walkStmts(cc.Body)
-					}
-				}
-			case *ast.SelectStmt:
-				for _, c := range s.Body.List {
-					if cc, ok := c.(*ast.CommClause); ok {
-						cc.Body = walkStmts(cc.Body)
-					}
-				}
-			case *ast.LabeledStmt:
-				if _, isRet := s.Stmt.(*ast.ReturnStmt); isRet {
-					out = append(out, saveCallStmt(), s)
-					continue
-				}
-			case *ast.BlockStmt:
-				s.List = walkStmts(s.List)
-			}
-			out = append(out, st)
+func injectSaveCalls(edits *sourceEdits, source string, fn *ast.FuncDecl) {
+	const save = miruGenPrefix + "state_save_all()"
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false // its returns do not leave the entry point
+		case *ast.ReturnStmt:
+			edits.insert(n.Pos(), save+"; ")
 		}
-		return out
-	}
-	fn.Body.List = walkStmts(fn.Body.List)
+		return true
+	})
 
 	// A function without results can fall off the end of its body.
-	if fn.Type.Results == nil {
-		last := len(fn.Body.List) - 1
-		if last < 0 {
-			fn.Body.List = append(fn.Body.List, saveCallStmt())
-		} else if _, isRet := fn.Body.List[last].(*ast.ReturnStmt); !isRet {
-			fn.Body.List = append(fn.Body.List, saveCallStmt())
+	if fn.Type.Results != nil {
+		return
+	}
+	separator := ""
+	if n := len(fn.Body.List); n > 0 {
+		last := fn.Body.List[n-1]
+		if _, isRet := last.(*ast.ReturnStmt); isRet {
+			return
+		}
+		end := edits.fset.Position(last.End()).Offset
+		if !strings.Contains(source[end:edits.fset.Position(fn.Body.Rbrace).Offset], "\n") {
+			separator = "; "
 		}
 	}
+	edits.insert(fn.Body.Rbrace, separator+save)
 }
 
 // declaresMiruIdentifiers reports whether the file already declares (or
@@ -347,64 +326,14 @@ func varTypeExpr(vs *ast.ValueSpec) ast.Expr {
 	return nil
 }
 
-// appendStateBridge parses the generated bridge functions and appends them to
-// the file, adding the synthetic import they call into. Type references in the
-// bridge are copied verbatim from the original file's type expressions, so
-// they resolve against the file's OWN imports and none of them are touched.
-func appendStateBridge(fset *token.FileSet, file *ast.File, pkgName string, vars []stateVar) error {
-	snippet := renderStateBridge(pkgName, fset, vars)
-	bridgeFile, err := parser.ParseFile(fset, "__miru_state.go", snippet, parser.SkipObjectResolution)
-	if err != nil {
-		return err
-	}
-	ensureMiruImport(file)
-	file.Decls = append(file.Decls, bridgeFile.Decls...)
-	return nil
-}
-
-// ensureMiruImport adds the synthetic runtime import the generated bridge
-// calls into, creating the import declaration when the file has none.
-func ensureMiruImport(file *ast.File) {
-	spec := &ast.ImportSpec{
-		Name: &ast.Ident{Name: miruGenPrefix + "rt"},
-		Path: &ast.BasicLit{Kind: token.STRING, Value: fmt.Sprintf("%q", miruRuntimePkgPath)},
-	}
-	var importDecl *ast.GenDecl
-	for _, d := range file.Decls {
-		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
-			importDecl = gd
-			break
-		}
-	}
-	if importDecl == nil {
-		pos := file.Package + 1
-		importDecl = &ast.GenDecl{
-			Tok:    token.IMPORT,
-			TokPos: pos,
-			Lparen: pos,
-			Specs:  []ast.Spec{spec},
-		}
-		file.Decls = append([]ast.Decl{importDecl}, file.Decls...)
-		return
-	}
-	importDecl.Specs = append(importDecl.Specs, spec)
-	if len(importDecl.Specs) > 1 && importDecl.Lparen == token.NoPos {
-		// A paren-less single import ("import \"x\"") cannot hold several
-		// specs; switch the declaration to its parenthesized form.
-		importDecl.Lparen = importDecl.Specs[0].Pos()
-	}
-}
-
 // renderStateBridge generates the per-variable typed load/save pairs and the
 // load_all / save_all helpers. Variables whose type cannot be rendered are
 // left out of BOTH the pairs and the helpers, so the generated code always
-// compiles. The returned snippet has no imports: they are added to the host
-// file by appendStateBridge.
+// compiles. It is appended to the extension source, which imports the runtime
+// it calls.
 func renderStateBridge(pkgName string, fset *token.FileSet, vars []stateVar) string {
 	var b strings.Builder
 	b.WriteString("// Code generated by miru-core automatic state capture. DO NOT EDIT.\n")
-	fmt.Fprintf(&b, "package %s\n\n", pkgName)
-
 	var rendered []string
 	for _, v := range vars {
 		typeText, err := typeString(fset, v.typeExpr)
