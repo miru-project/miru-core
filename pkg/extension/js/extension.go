@@ -6,13 +6,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
-	"time"
 
 	"github.com/miru-project/miru-core/pkg/extension"
 	log "github.com/miru-project/miru-core/pkg/logger"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
 	errorhandle "github.com/miru-project/miru-core/pkg/errorHandle"
 )
@@ -37,38 +35,12 @@ var ExtPath string
 type Ext = extension.Extension
 
 type ExtApi struct {
-	Ext              *Ext
-	service          *ExtBaseService
-	asyncCallBack    func(api *ExtApi, pkg string, evalStr string) (any, error)
-	latestEval       string
-	searchEval       string
-	detailEval       string
-	watchEval        string
-	mirrorEval       string
-	createFilterEval string
-	lock             sync.Mutex
-}
-
-type Job struct {
-	loop  *eventloop.EventLoop
-	flag  *eventloop.Interval
-	count uint64
-}
-
-func (j *Job) Add() {
-	j.count++
-
-	if j.count == 1 {
-		j.flag = j.loop.SetInterval(func(r *goja.Runtime) {}, time.Hour*24*365*100)
-	}
-}
-func (j *Job) Done() {
-	j.count--
-
-	if j.count == 0 {
-		j.loop.ClearInterval(j.flag)
-		j.flag = nil
-	}
+	Ext     *Ext
+	service *ExtBaseService
+	// asyncCallBack replaces the VM in tests
+	asyncCallBack func(api *ExtApi, pkg string, evalStr string) (any, error)
+	// lock serialises calls; held by load() before the api becomes visible
+	lock sync.Mutex
 }
 
 // Entry point of miru extension runtime
@@ -76,7 +48,7 @@ func InitRuntime(extPath string, f embed.FS) {
 
 	exts, invalid := extension.FilterExtensions(extPath)
 	for name, msg := range invalid {
-		ApiPkgCache.Store(name, &ExtApi{Ext: &Ext{Name: name}, service: nil})
+		ApiPkgCache.Store(name, &ExtApi{Ext: &Ext{Name: name, Error: msg}})
 		log.Println("Extension load error:", name, msg)
 	}
 	fs = f
@@ -102,46 +74,50 @@ func InitRuntime(extPath string, f embed.FS) {
 
 	sharedRegistry = require.NewRegistry()
 	initModule()
-	defer func() {
-		if r := recover(); r != nil {
-			if err, ok := r.(map[string]string); ok {
-				for pkg, msg := range err {
-					log.Println("Extension load error:", pkg, msg)
-					ApiPkgCache.SetError(pkg, msg)
-				}
-				return
-			}
-			panic(r)
-		}
-
-	}()
 	for _, ext := range exts {
 		if ext.FileLang != extension.LanguageJS {
 			continue
 		}
-		loadExtApi(ext)
+		go loadExtApi(ext)
 	}
 }
 
-func loadExtApi(ext *Ext) {
-	switch ext.ApiVersion {
-	case "2":
-		go LoadApiV2(ext)
-	default:
-		go LoadApiV1(ext)
+// loadExtApi compiles ext, publishes it and runs its load() hook in the
+// background. The lock is taken before the api is published, so a call that
+// arrives early waits for load() instead of running on an unloaded extension.
+func loadExtApi(ext *Ext) *ExtApi {
+	api := &ExtApi{Ext: ext}
+	source := *ext.Context
+	if ext.ApiVersion != "2" {
+		source = replaceClassExtendsDeclaration(source)
 	}
-}
+	program, err := goja.Compile(ext.Pkg+".js", source, true)
+	if err != nil {
+		ext.Error = err.Error()
+		log.Println("Extension load error:", ext.Pkg, "compile:", err)
+		ApiPkgCache.Store(ext.Pkg, api)
+		return api
+	}
+	api.service = &ExtBaseService{program: program}
 
-// Compile the js before evaluating it
-func compileExtension(ext *Ext) (*goja.Program, error) {
-	compile, e := goja.Compile(ext.Pkg+".js", *ext.Context, true)
-	if e != nil {
-		log.Println("Extension load error:", ext.Pkg, "compile:", e)
-		ext.Error = e.Error()
-		ApiPkgCache.Store(ext.Pkg, &ExtApi{Ext: ext, service: nil})
-		return nil, e
-	}
-	return compile, e
+	api.lock.Lock()
+	deleteInstanceState(ext.Pkg)
+	ApiPkgCache.Store(ext.Pkg, api)
+	go func() {
+		defer api.lock.Unlock()
+		hook := "load()"
+		if ext.ApiVersion != "2" {
+			hook = "ext.load()"
+		}
+		if _, err := api.run(hook); err != nil {
+			log.Println("Extension load error:", ext.Pkg, "load():", err)
+			ext.Error = err.Error()
+			ApiPkgCache.notify()
+			return
+		}
+		log.Printf("Extension loaded (V%s) [JS]: %s %s", ext.ApiVersion, ext.Name, ext.Pkg)
+	}()
+	return api
 }
 
 // HandleReload is the JS-specific reload handler invoked by the unified
@@ -149,7 +125,7 @@ func compileExtension(ext *Ext) (*goja.Program, error) {
 func HandleReload(pkg string) {
 	fileLoc := filepath.Join(ExtPath, pkg+string(extension.LanguageJS))
 	if _, statErr := os.Stat(fileLoc); os.IsNotExist(statErr) {
-		ApiPkgCache.Delete(pkg)
+		ApiPkgCache.Remove(pkg)
 		return
 	}
 	f, readErr := os.ReadFile(fileLoc)
@@ -162,20 +138,18 @@ func HandleReload(pkg string) {
 		log.Println("File is not a valid extension:", fileLoc, parseErr)
 		return
 	}
-	deleteInstanceState(pkg)
 	loadExtApi(ext)
 }
 
-// replaceClassExtendsDeclaration replaces `class X extends Extension` with `X = class extends Extension {`
-func replaceClassExtendsDeclaration(jsCode string) string {
-	re := regexp.MustCompile(`(?m)^.*class.+extends\s+Extension\s*{.*$`)
-	return re.ReplaceAllString(jsCode, "globalThis.Ext = class extends Extension {")
-}
+// extensionClassRe matches the V1 class header; code before it on the line is
+// kept, comments are not matched
+var extensionClassRe = regexp.MustCompile(`(?m)^([^\n/*]*?)(?:export\s+(?:default\s+)?|module\.exports\s*=\s*)?\bclass(\s+[\w$]+)?\s+extends\s+Extension\s*\{`)
 
-// filterExts, filterExt and ParseExtMetadata have moved to the shared
-// pkg/extension package (see extension.FilterExtensions and
-// extension.ParseExtensionMetadata), which parses metadata universally for
-// both the JavaScript and Golang runtimes and routes by file extension.
+// replaceClassExtendsDeclaration publishes the V1 class as globalThis.Ext,
+// keeping its name so the class body can refer to itself
+func replaceClassExtendsDeclaration(jsCode string) string {
+	return extensionClassRe.ReplaceAllString(jsCode, "${1}globalThis.Ext = class${2} extends Extension {")
+}
 
 func getPkgFromCache(pkg string) (*ExtApi, error) {
 	api, ok := ApiPkgCache.Map.Load(pkg)
@@ -192,6 +166,5 @@ func getPkgFromCache(pkg string) (*ExtApi, error) {
 		return nil, e
 	}
 
-	loadExtApi(ext)
-	return ApiPkgCache.Load(pkg), nil
+	return loadExtApi(ext), nil
 }

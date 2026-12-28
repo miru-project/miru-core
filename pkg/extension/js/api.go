@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,144 +17,6 @@ import (
 	"github.com/miru-project/miru-core/pkg/network"
 	"github.com/miru-project/miru-core/proto/generate/proto"
 )
-
-// AsyncCallBack runs an extension function (evalStr) on a FRESH goja event
-// loop and returns its (awaited) result. The loop -- i.e. the goja VM -- is
-// created here, used for this single call, and then stopped so it can be
-// garbage collected. Nothing about the VM survives between calls: only the
-// compiled program (api.service.program) is retained in the ExtApi, exactly as
-// the extension API requires.
-//
-// Cross-call state is carried by the Go-native snapshot (instance_state.go):
-// V1 instance properties and V2 globals are captured onto the recorded
-// *stateNode tree before the loop is disposed and restored onto the next
-// call's fresh VM. That gives both versions their "runtime is kept" semantics
-// -- the logical extension instance survives -- without ever keeping a goja
-// VM (and its event loop) alive, so the anti-leak guarantee (one VM per call,
-// always disposed) still holds. The capture runs on the SUCCESS path and on
-// failure paths alike (once the call actually reached the eval stage), so
-// state written before an error is still waiting for the next call.
-func AsyncCallBack(api *ExtApi, pkg string, evalStr string) (any, error) {
-	// Lock to prevent multiple calls to the same extension
-	api.lock.Lock()
-	defer api.lock.Unlock()
-
-	ApiPkgCache.Store(pkg, api)
-
-	if api.service == nil || api.service.program == nil {
-		return nil, fmt.Errorf("extension %s not loaded", pkg)
-	}
-
-	// Spin up a brand new event loop / goja VM for this call. It is disposed at
-	// the end of this function (loop.Stop()).
-	loop := eventloop.NewEventLoop(eventloop.WithRegistry(sharedRegistry))
-	res := make(chan PromiseResult)
-	defer close(res)
-
-	// evalStarted marks that the call reached the extension eval stage on a
-	// fully set-up VM (base runtime + program + host primitives + restore).
-	// Only then is a failure-path capture meaningful; if setup itself failed
-	// the VM never saw the extension, and capturing it would store a pristine
-	// VM over the last good snapshot. Written on the loop goroutine, read
-	// after the result channel below -- channel send/close establishes the
-	// happens-before edge.
-	evalStarted := false
-
-	loop.RunOnLoop(func(vm *goja.Runtime) {
-		defer func() {
-			if r := recover(); r != nil {
-				if err, ok := r.(error); ok {
-					ApiPkgCache.SetError(pkg, err.Error())
-					res <- PromiseResult{err: err}
-					return
-				}
-				log.Print("Unknown panic:", r)
-			}
-		}()
-
-		var job = Job{loop: loop}
-		// Run the program for the  first time
-		reg := sharedRegistry.Enable(vm)
-		api.addModule(reg, vm, &job)
-		// eval base runtime (v1 or v2)
-		base := baseV1
-		if api.Ext.ApiVersion == "2" {
-			base = baseV2
-		}
-		if _, e := vm.RunProgram(base); e != nil {
-			panic(e)
-		}
-		// eval the compiled extension program
-		if _, e := vm.RunProgram(api.service.program); e != nil {
-			panic(e)
-		}
-		// Initialize the V1 Ext class instance.
-		if api.Ext.ApiVersion != "2" {
-			if _, e := vm.RunString(fmt.Sprintf(`ext = new globalThis.Ext("%s");`, api.Ext.Website)); e != nil {
-				panic(e)
-			}
-		}
-		// Register the host primitives (jsRequest, settings, cookies,
-		// btoa/atob...) BEFORE the previous state is restored, so a stale
-		// snapshot value can never overwrite them.
-		api.registerFunction(vm, job)
-
-		// Restore the previous call's state onto this VM. This is a pure-Go
-		// rebuild of the recorded *stateNode tree (no JS helpers, no JSON):
-		// V1 writes onto the `ext` instance, V2 onto globalThis minus the
-		// host-owned keys. Values keep their original structure -- functions
-		// are recompiled from source, Date/RegExp/Map/Set/TypedArray/BigInt
-		// are re-instantiated via their constructors.
-		if prev, ok := loadInstanceState(pkg); ok {
-			restoreStateOnVM(api, vm, prev)
-		}
-
-		evalStarted = true
-		o, e := vm.RunString(evalStr)
-		handlePromise(o, res, e)
-	})
-	loop.Start()
-
-	result := <-res
-	// The promise must be awaited BEFORE the state is captured: an async
-	// latest()/load() mutates state after it returns its promise, so
-	// capturing earlier would record the state as it was BEFORE the awaited
-	// work finished.
-	//
-	// Capture ordering rationale: the snapshot is the ONLY carrier of
-	// cross-call state now, so a write made before an error must still reach
-	// the next call -- the capture therefore runs on failure paths too (what
-	// saveCache's immediate write used to guarantee). Two guards keep that
-	// safe: evalStarted ensures the VM was fully set up + restored (a setup
-	// failure must not overwrite last-good with a pristine VM), and
-	// finalizeInstanceState only saves when the capture itself succeeds, so a
-	// broken VM keeps the previous snapshot instead of recording garbage.
-	if result.err == nil {
-		o, e := await(result.promise)
-		if e != nil {
-			// Async rejection: capture what the extension wrote before it
-			// threw, then surface the error.
-			if evalStarted {
-				finalizeInstanceState(api, loop)
-			}
-			loop.Stop()
-			return nil, e
-		}
-		// Capture the state before the loop is disposed. Both versions go
-		// through here: V1 from the `ext` instance, V2 from globalThis.
-		finalizeInstanceState(api, loop)
-		// Stop (and therefore dispose) the loop now that the call is done.
-		loop.Stop()
-		return o, nil
-	}
-
-	// Sync throw / panic: same capture guarantee as above.
-	if evalStarted {
-		finalizeInstanceState(api, loop)
-	}
-	loop.Stop()
-	return nil, result.err
-}
 
 // mapJSBodyOptions folds the JS-conventional body options into the network
 // layer's request_body key: axios-style `data` (string sent as-is, any other
@@ -191,211 +54,218 @@ func (api *ExtApi) setFunction(vm *goja.Runtime, name string, fn any) {
 	}
 }
 
-func (api *ExtApi) registerFunction(vm *goja.Runtime, job Job) {
+// throwIf raises err as a JS Error (readable e.message)
+func throwIf(vm *goja.Runtime, action string, err error) {
+	if err != nil {
+		panic(vm.NewGoError(fmt.Errorf("%s: %w", action, err)))
+	}
+}
+
+func (api *ExtApi) registerFunction(vm *goja.Runtime, loop *eventloop.EventLoop) {
 	pkg := api.Ext.Pkg
-	// api.setFunction(vm, `println`, func(args ...any) {
-	// 	log.Println(args...)
-	// })
+
 	api.setFunction(vm, "registerSetting", func(call goja.FunctionCall) goja.Value {
-
-		val := call.Argument(0).Export()
-		value, ok := val.(map[string]any)
+		value, ok := call.Argument(0).Export().(map[string]any)
 		if !ok {
-			panic(vm.ToValue(errors.New("invalid setting object need map")))
+			throwIf(vm, "registerSetting", errors.New("setting must be an object"))
 		}
-
-		if e := db.RegisterSetting(value, pkg); e != nil {
-			panic(vm.ToValue(fmt.Errorf("error registering setting: %w", e)))
-		}
-		return vm.ToValue(nil)
+		throwIf(vm, "registerSetting", db.RegisterSetting(value, pkg))
+		return goja.Undefined()
 	})
 
 	api.setFunction(vm, "getSetting", func(call goja.FunctionCall) goja.Value {
-		key := call.Argument(0).ToString().String()
+		key := call.Argument(0).String()
 		setting, e := db.GetSetting(pkg, key)
-		if e != nil {
-			panic(vm.ToValue(errors.New("Error getting setting:" + e.Error())))
-		}
-		if setting == nil {
-			return nil
-		}
+		throwIf(vm, "getSetting "+key, e)
 		return vm.ToValue(setting.Value)
 	})
 
-	api.setFunction(vm, "setSetting", func(call goja.FunctionCall) any {
-		pkg := call.Argument(0).ToString().String()
-		key := call.Argument(1).ToString().String()
-		value := call.Argument(2).ToString().String()
-		e := db.SetSetting(pkg, key, value)
-		if e != nil {
-			panic(vm.ToValue(errors.New("Error setting setting:" + e.Error())))
+	// setSetting(key, value) or setSetting(pkg, key, value)
+	api.setFunction(vm, "setSetting", func(call goja.FunctionCall) goja.Value {
+		target, args := pkg, call.Arguments
+		if len(args) > 2 {
+			target, args = args[0].String(), args[1:]
 		}
-		return nil
+		if len(args) < 2 {
+			throwIf(vm, "setSetting", errors.New("key and value are required"))
+		}
+		throwIf(vm, "setSetting", db.SetSetting(target, args[0].String(), args[1].String()))
+		return goja.Undefined()
 	})
 
 	api.setFunction(vm, "getCookies", func(call goja.FunctionCall) any {
-		url := call.Argument(0).ToString().String()
-		cookie, e := network.GetCookies(url)
-		if e != nil {
-			panic(vm.ToValue(errors.New("Error getting cookies:" + e.Error())))
-		}
+		cookie, e := network.GetCookies(call.Argument(0).String())
+		throwIf(vm, "getCookies", e)
 		return cookie
 	})
 
-	api.setFunction(vm, "setCookies", func(call goja.FunctionCall) any {
-		url := call.Argument(0).ToString().String()
-		cookiesInterface := call.Argument(1).Export()
-		cookies, ok := cookiesInterface.([]any)
+	api.setFunction(vm, "setCookies", func(call goja.FunctionCall) goja.Value {
+		cookies, ok := call.Argument(1).Export().([]any)
 		if !ok {
-			panic(vm.ToValue(errors.New("invalid cookies format, expected array of strings")))
+			throwIf(vm, "setCookies", errors.New("cookies must be an array of strings"))
 		}
 		cookieStrs := make([]string, len(cookies))
 		for i, c := range cookies {
-			cookieStrs[i] = fmt.Sprintf("%v", c)
+			cookieStrs[i] = fmt.Sprint(c)
 		}
-		e := network.SetCookiesString(url, cookieStrs)
-		if e != nil {
-			panic(vm.ToValue(errors.New("Error setting cookies:" + e.Error())))
-		}
-		return nil
+		throwIf(vm, "setCookies", network.SetCookiesString(call.Argument(0).String(), cookieStrs))
+		return goja.Undefined()
 	})
 
 	api.setFunction(vm, "btoa", func(call goja.FunctionCall) goja.Value {
-		return vm.ToValue(base64.RawStdEncoding.EncodeToString([]byte(call.Arguments[0].String())))
+		encoded, e := btoa(call.Argument(0).String())
+		throwIf(vm, "btoa", e)
+		return vm.ToValue(encoded)
 	})
 	api.setFunction(vm, "atob", func(call goja.FunctionCall) goja.Value {
-		str, _ := base64.RawStdEncoding.DecodeString(call.Arguments[0].String())
-		return vm.ToValue(string(str))
+		decoded, e := atob(call.Argument(0).String())
+		throwIf(vm, "atob", e)
+		return vm.ToValue(decoded)
 	})
 
-	api.service.createSingleChannel(vm, "jsRequest", &job, func(call goja.FunctionCall, resolve func(any) error) any {
-
-		url := call.Argument(0).ToString().String()
-		url = strings.ReplaceAll(url, "&amp;", "&")
-
-		// Safe export of options
-		var opt any
-		if len(call.Arguments) > 1 {
-			opt = call.Argument(1).Export()
-		}
-
-		var requestOptions network.RequestOptions
-		if opt != nil {
-			if optMap, ok := opt.(map[string]any); ok {
-				mapJSBodyOptions(optMap)
+	api.setAsyncFunction(vm, loop, "jsRequest", func(call goja.FunctionCall) (hostWork, error) {
+		url := strings.ReplaceAll(call.Argument(0).String(), "&amp;", "&")
+		var options network.RequestOptions
+		if opt := call.Argument(1).Export(); opt != nil {
+			if m, ok := opt.(map[string]any); ok {
+				mapJSBodyOptions(m)
 			}
-			jsonData, e := json.Marshal(opt)
+			data, e := json.Marshal(opt)
 			if e != nil {
-				panic("Error marshalling options to JSON:" + e.Error())
+				return nil, fmt.Errorf("encode request options: %w", e)
 			}
-
-			if err := json.Unmarshal(jsonData, &requestOptions); err != nil {
-				panic("Error unmarshalling JSON:" + err.Error())
+			if e := json.Unmarshal(data, &options); e != nil {
+				return nil, fmt.Errorf("decode request options: %w", e)
 			}
 		}
-
-		start := time.Now()
-		res, err := network.Request[string](url, &requestOptions, network.ReadAll)
-		duration := time.Since(start).Milliseconds()
-
-		// Capture event for dev mode if anyone is listening
-		if event.GlobalBus.HasSubscribers() {
-			status := res.StatusCode
-			resHeaders := fmt.Sprintf("%v", res.Headers)
-
-			go func(s int, h string, b string) {
-				event.SendDevNetwork(&proto.DevNetworkEvent{
-					Package:         pkg,
-					Url:             url,
-					Method:          requestOptions.Method,
-					Status:          int32(s),
-					Duration:        duration,
-					Timestamp:       time.Now().UnixMilli(),
-					RequestHeaders:  fmt.Sprintf("%v", requestOptions.Headers),
-					RequestBody:     requestOptions.RequestBody,
-					ResponseHeaders: h,
-					ResponseBody:    b,
-				})
-			}(status, resHeaders, res.Body)
-		}
-
-		if err != nil {
-			panic(err.Error())
-		}
-		return res.Body
+		dropRuntimeHeaders(options.Headers)
+		return func() (any, error) {
+			start := time.Now()
+			res, err := network.Request[string](url, &options, network.ReadAll)
+			reportNetwork(pkg, url, &options, start, res.StatusCode, res.Headers, res.Body)
+			if err != nil {
+				return nil, networkError(url, err)
+			}
+			if err := statusError(url, res.StatusCode, res.Body, res.Headers); err != nil {
+				return nil, err
+			}
+			return res.Body, nil
+		}, nil
 	})
 
-	// openWebView(url, options) - fetches a page impersonating a randomly
-	// selected real browser (TLS fingerprint + User-Agent + headers from one
-	// coherent webview identity, see network.OpenWebview). Options: headers,
-	// method, body, timeout, profile (pin instead of random).
-	api.service.createSingleChannel(vm, "openWebView", &job, func(call goja.FunctionCall, resolve func(any) error) any {
-		url := call.Argument(0).ToString().String()
-		url = strings.ReplaceAll(url, "&amp;", "&")
-
-		requestOptions := network.RequestOptions{
-			Headers: make(map[string]string),
-			Method:  "GET",
+	// openWebView(url, options): random real-browser identity, see
+	// network.OpenWebview; options: headers, method, body, timeout, profile
+	api.setAsyncFunction(vm, loop, "openWebView", func(call goja.FunctionCall) (hostWork, error) {
+		url := strings.ReplaceAll(call.Argument(0).String(), "&amp;", "&")
+		m, _ := call.Argument(1).Export().(map[string]any)
+		options := requestOptionsFromJS(m)
+		if v, ok := m["profile"].(string); ok && v != "" {
+			options.TLSConfig = &network.TLSConfig{Profile: v}
 		}
-		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) && call.Argument(1) != nil {
-			if m, ok := call.Argument(1).Export().(map[string]any); ok {
-				if v, ok := m["method"].(string); ok {
-					requestOptions.Method = v
-				}
-				if v, ok := m["headers"].(map[string]any); ok {
-					for k, val := range v {
-						requestOptions.Headers[k] = fmt.Sprint(val)
-					}
-				}
-				if v, ok := m["body"].(string); ok {
-					requestOptions.RequestBody = v
-				}
-				if v, ok := m["timeout"].(float64); ok {
-					requestOptions.Timeout = int(v)
-				} else if v, ok := m["timeout"].(int64); ok {
-					requestOptions.Timeout = int(v)
-				}
-				if v, ok := m["profile"].(string); ok && v != "" {
-					requestOptions.TLSConfig = &network.TLSConfig{Profile: v}
-				}
+		return func() (any, error) {
+			start := time.Now()
+			res, identity, err := network.OpenWebview(url, &options)
+			reportNetwork(pkg, url, &options, start, res.StatusCode, res.Headers, res.Body)
+			if err != nil {
+				return nil, networkError(url, err)
 			}
-		}
-
-		start := time.Now()
-		res, identity, err := network.OpenWebview(url, &requestOptions)
-		duration := time.Since(start).Milliseconds()
-
-		if event.GlobalBus.HasSubscribers() {
-			status := res.StatusCode
-			resHeaders := fmt.Sprintf("%v", res.Headers)
-			go func(s int, h string) {
-				event.SendDevNetwork(&proto.DevNetworkEvent{
-					Package:         pkg,
-					Url:             url,
-					Method:          requestOptions.Method,
-					Status:          int32(s),
-					Duration:        duration,
-					Timestamp:       time.Now().UnixMilli(),
-					RequestHeaders:  fmt.Sprintf("%v", requestOptions.Headers),
-					RequestBody:     requestOptions.RequestBody,
-					ResponseHeaders: h,
-					ResponseBody:    res.Body,
-				})
-			}(status, resHeaders)
-		}
-
-		if err != nil {
-			panic(err.Error())
-		}
-
-		return map[string]any{
-			"status":  res.StatusCode,
-			"headers": res.Headers,
-			"data":    res.Body,
-			"identity": map[string]any{
-				"profile":   identity.Profile,
-				"userAgent": identity.UserAgent,
-			},
-		}
+			return map[string]any{
+				"status":  res.StatusCode,
+				"headers": res.Headers,
+				"data":    res.Body,
+				"identity": map[string]any{
+					"profile":   identity.Profile,
+					"userAgent": identity.UserAgent,
+				},
+			}, nil
+		}, nil
 	})
+}
+
+// dropRuntimeHeaders removes Miru-Url: it only tells request() which base URL
+// to use and must never be sent to the site
+func dropRuntimeHeaders(headers map[string]string) {
+	for k := range headers {
+		if strings.EqualFold(k, "Miru-Url") {
+			delete(headers, k)
+		}
+	}
+}
+
+// requestOptionsFromJS reads the options shared by fetch and openWebView
+func requestOptionsFromJS(m map[string]any) network.RequestOptions {
+	options := network.RequestOptions{Headers: make(map[string]string), Method: "GET"}
+	if v, ok := m["method"].(string); ok {
+		options.Method = v
+	}
+	switch headers := m["headers"].(type) {
+	case map[string]any:
+		for k, v := range headers {
+			options.Headers[k] = fmt.Sprint(v)
+		}
+	case map[string]string:
+		for k, v := range headers {
+			options.Headers[k] = v
+		}
+	}
+	dropRuntimeHeaders(options.Headers)
+	switch body := m["body"].(type) {
+	case string:
+		options.RequestBody = body
+	case goja.ArrayBuffer:
+		options.RequestBodyRaw = slices.Clone(body.Bytes())
+	}
+	switch v := m["timeout"].(type) {
+	case float64:
+		options.Timeout = int(v)
+	case int64:
+		options.Timeout = int(v)
+	}
+	return options
+}
+
+// reportNetwork feeds the dev-mode network panel
+func reportNetwork(pkg, url string, options *network.RequestOptions, start time.Time, status int, headers map[string]string, body string) {
+	if !event.GlobalBus.HasSubscribers() {
+		return
+	}
+	ev := &proto.DevNetworkEvent{
+		Package:         pkg,
+		Url:             url,
+		Method:          options.Method,
+		Status:          int32(status),
+		Duration:        time.Since(start).Milliseconds(),
+		Timestamp:       time.Now().UnixMilli(),
+		RequestHeaders:  fmt.Sprintf("%v", options.Headers),
+		RequestBody:     options.RequestBody,
+		ResponseHeaders: fmt.Sprintf("%v", headers),
+		ResponseBody:    body,
+	}
+	go event.SendDevNetwork(ev)
+}
+
+// btoa: one byte per character, as in browsers
+func btoa(s string) (string, error) {
+	raw := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xFF {
+			return "", errors.New("string contains characters outside of the Latin1 range")
+		}
+		raw = append(raw, byte(r))
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// atob: padding optional, whitespace ignored, one character per byte
+func atob(s string) (string, error) {
+	s = strings.TrimRight(strings.Join(strings.Fields(s), ""), "=")
+	raw, err := base64.RawStdEncoding.DecodeString(s)
+	if err != nil {
+		return "", err
+	}
+	out := make([]rune, len(raw))
+	for i, b := range raw {
+		out[i] = rune(b)
+	}
+	return string(out), nil
 }

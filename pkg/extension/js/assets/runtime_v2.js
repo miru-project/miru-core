@@ -1,75 +1,33 @@
-// ################# These lines reserve for go fmt.sprintf ################# //
-const pkg = '%s';
-const name = '%s';
-const website = '%s';
-// ################# These lines reserve for go fmt.sprintf ################# // 
-class XPathNode {
-  constructor(content, selector) {
-    this.content = content;
-    this.selector = selector;
-  }
-  async excute(fun) {
-    // return await handlePromise("queryXPath$className", JSON.stringify([this.content, this.selector, fun]));
-  }
-  get attr() {
-    return this.excute("attr");
-  }
-  get attrs() {
-    return this.excute("attrs");
-  }
-  get text() {
-    return this.excute("text");
-  }
-  get allHTML() {
-    return this.excute("allHTML");
-  }
-  get outerHTML() {
-    return this.excute("outerHTML");
-  }
-}
+const { pkg, name, website } = globalThis.__miruExt ?? {}; // set by the host
 
-// 在 load 中注册的 keys
-const settingKeys = [];
+const __parseBody = (body) => {
+  try {
+    return JSON.parse(body);
+  } catch (e) {
+    return body;
+  }
+};
+// Miru-Url header overrides base; the caller's options are never modified
+const __request = async (base, url, options) => {
+  options = options || {};
+  const { "Miru-Url": miruUrl, ...headers } = options.headers || {};
+  return __parseBody(await jsRequest((miruUrl || base) + url, { ...options, headers, method: options.method || "get" }));
+};
+const __rawRequest = async (url, options) => {
+  options = options || {};
+  return __parseBody(await jsRequest(url, { ...options, headers: options.headers || {}, method: options.method || "GET" }));
+};
+
 const Miru = {
-  pkg: pkg,
-  name: name,
-  website: website,
-  request: async (url, options) => {
-    options = options || {};
-    options.headers = options.headers || {};
-    const miruUrl = options.headers["Miru-Url"] || website;
-    options.method = options.method || "get";
-    if (options.headers["Miru-Url"]) {
-      delete options.headers["Miru-Url"];
-    }
-    const res = await jsRequest(miruUrl + url, options);
-    try {
-      return JSON.parse(res);
-    } catch (e) {
-      return res;
-    }
-  },
-  rawRequest: async (url, options) => {
-    options = options || {};
-    options.headers = options.headers || {};
-    options.method = options.method || "GET";
-    // const message = await handlePromise("rawRequest$className", JSON.stringify([url, options, "${extension.package}"]));
-    const message = await jsRequest(url,options)
-    try {
-      return JSON.parse(message);
-    } catch (e) {
-      return message;
-    }
-  },
-
-  // openWebView: request through a random real-browser identity
-  // (TLS fingerprint / JA3-JA4 + matching User-Agent), returns
-  // { status, headers, data, identity: { profile, userAgent } }
-  openWebView: async (url, options) => {
-    return await openWebView(url, options);
-  },
-
-}
+  pkg,
+  name,
+  website,
+  request: (url, options) => __request(website, url, options),
+  rawRequest: (url, options) => __rawRequest(url, options),
+  // random real-browser identity (TLS fingerprint + matching User-Agent),
+  // returns { status, headers, data, identity: { profile, userAgent } }
+  openWebView: (url, options) => openWebView(url, options),
+};
 var latest = () => {
   throw new Error("not implement latest");
 }
@@ -117,11 +75,6 @@ var watch = () => {
 // NOTE the `type` field is the CONTENT type (hls/mp4/torrent/magnet), NEVER
 // the extension type ("bangumi"). The host routes the result into the matching
 // MirrorResponse variant.
-//
-// DEFAULT BEHAVIOUR: if an extension does NOT define mirror(), the host
-// simply echoes the chosen mirror URL back as the link itself (a pass-through).
-// Define mirror() to do real work -- decode the URL, add headers, resolve to
-// a torrent, etc. -- when you need more than the raw mirror link.
 //
 // Example:
 //   var mirror = (url) => {

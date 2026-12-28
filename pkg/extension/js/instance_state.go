@@ -47,12 +47,9 @@ import (
 //
 // What cannot survive, by the laws of the VM boundary rather than by choice:
 //
-//   - closures over per-VM lexical state: a rebuilt function re-binds against
-//     the NEW VM's scope. State a function needs must live on the instance /
-//     the globals (or in a persistent host channel such as
-//     registerSetting/getSetting), all of which outlive the VM.
-//   - host/native functions ([native code]): not recordable, skipped at
-//     capture.
+//   - closures created at runtime: a function the program itself re-creates is
+//     kept live, any other is rebuilt from source against the NEW VM's scope.
+//   - host, native and bound functions ([native code]): the live one is kept.
 //   - symbol-keyed properties, WeakMap/WeakSet contents, DataViews: not
 //     enumerable / not reconstructible; skipped.
 //   - Number/String/Boolean wrapper objects: captured as their primitive
@@ -84,7 +81,8 @@ const (
 	kindSet
 	kindArray
 	kindObject
-	kindRef // cycle: target points at the node that represents the object
+	kindRef    // shared or circular reference: target is the object's node
+	kindNative // host or bound function: cannot be recorded, never restored
 )
 
 // stateNode is one captured value. Exactly the fields matching `kind` are
@@ -119,6 +117,10 @@ type stateNode struct {
 	setVals  []*stateNode
 	items    []*stateNode
 	props    map[string]*stateNode
+
+	// class instances: constructor name and source, to find the prototype
+	class    string
+	classSrc string
 
 	target *stateNode // kindRef: the node this reference points at
 }
@@ -159,7 +161,7 @@ func deleteInstanceState(pkg string) {
 var hostGlobalKeys = map[string]bool{
 	"console": true, "crypto": true, "zlib": true,
 	"require": true, "fetch": true,
-	"Request": true, "Response": true,
+	"Request": true, "Response": true, "Headers": true, "DOMException": true,
 	"AbortSignal": true, "AbortController": true,
 	"URL": true, "URLSearchParams": true,
 	"setTimeout": true, "setInterval": true, "setImmediate": true,
@@ -167,8 +169,9 @@ var hostGlobalKeys = map[string]bool{
 	"registerSetting": true, "getSetting": true, "setSetting": true,
 	"getCookies": true, "setCookies": true,
 	"btoa": true, "atob": true,
-	"jsRequest": true, "__fetch": true,
-	"Math": true, "JSON": true, "Reflect": true,
+	"jsRequest": true, "__fetch": true, "openWebView": true,
+	"__miruExt": true,
+	"Math":      true, "JSON": true, "Reflect": true,
 	"Atomics": true, "Intl": true,
 	"globalThis": true, "NaN": true, "Infinity": true, "undefined": true,
 }
@@ -199,6 +202,8 @@ var bigTypedArrayCtor = map[string]bool{
 // expression until the `function` keyword is inserted.
 var shorthandMethodRe = regexp.MustCompile(`^(async\s+)?([A-Za-z_$][\w$]*)\s*\(`)
 
+var identifierRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+
 // ---------------------------------------------------------------------------
 // capture
 // ---------------------------------------------------------------------------
@@ -207,9 +212,9 @@ var shorthandMethodRe = regexp.MustCompile(`^(async\s+)?([A-Za-z_$][\w$]*)\s*\(`
 // helper fetched once, and the object->node table that makes circular
 // references re-linkable instead of recursing forever.
 type captureCtx struct {
-	vm          *goja.Runtime
-	seen        map[*goja.Object]*stateNode
-	getOwnDesc  goja.Callable // Object.getOwnPropertyDescriptor
+	vm         *goja.Runtime
+	seen       map[*goja.Object]*stateNode
+	getOwnDesc goja.Callable // Object.getOwnPropertyDescriptor
 }
 
 func newCaptureCtx(vm *goja.Runtime) *captureCtx {
@@ -223,9 +228,8 @@ func newCaptureCtx(vm *goja.Runtime) *captureCtx {
 }
 
 // captureValue copies one live JS value into a stateNode tree. It must run on
-// the VM's own goroutine (goja is not thread-safe). A nil return means "not
-// recordable" (host function); array/map/set callers substitute undefined to
-// keep index/entry alignment.
+// the VM's own goroutine (goja is not thread-safe). Host functions come
+// back as kindNative.
 func captureValue(c *captureCtx, v goja.Value) *stateNode {
 	switch {
 	case v == nil || goja.IsUndefined(v):
@@ -265,7 +269,7 @@ func captureValue(c *captureCtx, v goja.Value) *stateNode {
 	if _, isFn := goja.AssertFunction(v); isFn {
 		src := v.String()
 		if strings.Contains(src, "[native code]") {
-			return nil
+			return &stateNode{kind: kindNative}
 		}
 		return &stateNode{kind: kindFunction, fn: src, fnModule: moduleForFunctionSource(src)}
 	}
@@ -279,8 +283,7 @@ func (c *captureCtx) fillObject(node *stateNode, o *goja.Object) {
 	if _, isFn := goja.AssertFunction(o); isFn {
 		src := o.String()
 		if strings.Contains(src, "[native code]") {
-			// Host function: cannot be rebuilt on another VM.
-			*node = stateNode{kind: kindUndefined}
+			*node = stateNode{kind: kindNative}
 			return
 		}
 		*node = stateNode{kind: kindFunction, fn: src, fnModule: moduleForFunctionSource(src)}
@@ -365,38 +368,60 @@ func (c *captureCtx) captureArray(o *goja.Object) *stateNode {
 	length := int(o.Get("length").ToInteger())
 	items := make([]*stateNode, 0, length)
 	for i := 0; i < length; i++ {
-		child := captureValue(c, o.Get(strconv.Itoa(i)))
-		if child == nil {
-			// Keep index alignment for non-recordable elements.
-			child = &stateNode{kind: kindUndefined}
-		}
-		items = append(items, child)
+		items = append(items, captureValue(c, o.Get(strconv.Itoa(i))))
 	}
 	return &stateNode{kind: kindArray, items: items}
 }
 
-// capturePlainObject walks own enumerable string-keyed props. Accessors are
-// detected with Object.getOwnPropertyDescriptor so a getter is captured as the
-// ACCESSOR (not as a snapshot of whatever it returned at capture time).
+// capturePlainObject records an object and, for a class instance, its class.
 func (c *captureCtx) capturePlainObject(o *goja.Object) *stateNode {
+	node := &stateNode{kind: kindObject, props: c.captureProps(o, nil)}
+	node.class, node.classSrc = classOf(o)
+	return node
+}
+
+// classOf returns the name and source of the JS class o is an instance of;
+// empty for plain objects and native classes.
+func classOf(o *goja.Object) (name, src string) {
+	proto := o.Prototype()
+	if proto == nil {
+		return "", ""
+	}
+	ctor, ok := proto.Get("constructor").(*goja.Object)
+	if !ok {
+		return "", ""
+	}
+	if _, isFn := goja.AssertFunction(ctor); !isFn {
+		return "", ""
+	}
+	src = ctor.String()
+	if strings.Contains(src, "[native code]") {
+		return "", ""
+	}
+	return ctor.Get("name").String(), src
+}
+
+// captureProps walks own enumerable string-keyed props, minus skip. Accessors
+// are detected with Object.getOwnPropertyDescriptor so a getter is captured as
+// the ACCESSOR (not as a snapshot of whatever it returned at capture time).
+func (c *captureCtx) captureProps(o *goja.Object, skip func(string) bool) map[string]*stateNode {
 	props := make(map[string]*stateNode)
 	for _, k := range o.Keys() {
+		if skip != nil && skip(k) {
+			continue
+		}
 		if c.getOwnDesc != nil {
 			desc, err := c.getOwnDesc(goja.Undefined(), o, c.vm.ToValue(k))
-			if err == nil && desc != nil && !goja.IsUndefined(desc) {
-				if d, ok := desc.(*goja.Object); ok {
-					if acc := c.captureAccessor(d); acc != nil {
-						props[k] = acc
-						continue
-					}
+			if d, ok := desc.(*goja.Object); err == nil && ok {
+				if acc := c.captureAccessor(d); acc != nil {
+					props[k] = acc
+					continue
 				}
 			}
 		}
-		if child := captureValue(c, o.Get(k)); child != nil {
-			props[k] = child
-		}
+		props[k] = captureValue(c, o.Get(k))
 	}
-	return &stateNode{kind: kindObject, props: props}
+	return props
 }
 
 // captureAccessor turns a property descriptor holding a getter and/or setter
@@ -435,12 +460,6 @@ func (c *captureCtx) captureMap(o *goja.Object) *stateNode {
 		// Map.forEach yields (value, key, map); store as (key, value).
 		key := captureValue(c, call.Argument(1))
 		val := captureValue(c, call.Argument(0))
-		if key == nil {
-			key = &stateNode{kind: kindUndefined}
-		}
-		if val == nil {
-			val = &stateNode{kind: kindUndefined}
-		}
 		pairs = append(pairs, [2]*stateNode{key, val})
 		return goja.Undefined()
 	}
@@ -454,11 +473,7 @@ func (c *captureCtx) captureSet(o *goja.Object) *stateNode {
 	vals := []*stateNode{}
 	cb := func(call goja.FunctionCall) goja.Value {
 		// Set.forEach yields (value, value, set).
-		v := captureValue(c, call.Argument(0))
-		if v == nil {
-			v = &stateNode{kind: kindUndefined}
-		}
-		vals = append(vals, v)
+		vals = append(vals, captureValue(c, call.Argument(0)))
 		return goja.Undefined()
 	}
 	if forEach, ok := goja.AssertFunction(o.Get("forEach")); ok {
@@ -471,11 +486,7 @@ func (c *captureCtx) captureTypedArray(o *goja.Object, ctorName string) *stateNo
 	length := int(o.Get("length").ToInteger())
 	elems := make([]*stateNode, 0, length)
 	for i := 0; i < length; i++ {
-		e := captureValue(c, o.Get(strconv.Itoa(i)))
-		if e == nil {
-			e = &stateNode{kind: kindUndefined}
-		}
-		elems = append(elems, e)
+		elems = append(elems, captureValue(c, o.Get(strconv.Itoa(i))))
 	}
 	return &stateNode{kind: kindTypedArray, taCtor: ctorName, taElems: elems}
 }
@@ -494,17 +505,87 @@ func isTypedArrayCtor(name string) bool {
 // rebuild
 // ---------------------------------------------------------------------------
 
-// rebuildValue instantiates a stateNode tree on the given VM using only goja
-// Go APIs. objIDs re-links cycle references: every container is registered
-// BEFORE its children are filled, so a reference to an ancestor resolves to
-// the live container being built.
-func rebuildValue(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNode) (goja.Value, error) {
+// restorer applies one snapshot to one VM.
+type restorer struct {
+	vm *goja.Runtime
+	// live maps a node to its object on this VM, so shared and circular
+	// references resolve to one object whatever the order
+	live map[*stateNode]goja.Value
+	// pending marks bound nodes whose content is still to be filled
+	pending map[*stateNode]bool
+}
+
+// bind pairs a node with the value the freshly evaluated program already put
+// in its place. The live value is kept, because a rebuilt function loses its
+// closure and its "this", and a rebuilt instance its private state; data is
+// then filled into it.
+func (r *restorer) bind(n *stateNode, v goja.Value) {
+	o, ok := v.(*goja.Object)
+	if n == nil || !ok || goja.IsNull(v) || r.live[n] != nil {
+		return
+	}
+	_, isFn := goja.AssertFunction(o)
+	switch n.kind {
+	case kindFunction:
+		if isFn && o.String() == n.fn {
+			r.live[n] = o
+		}
+	case kindNative:
+		if isFn {
+			r.live[n] = o
+		}
+	case kindObject:
+		if isFn || o.ClassName() != "Object" {
+			return
+		}
+		if class, src := classOf(o); class != n.class || src != n.classSrc {
+			return
+		}
+		r.live[n], r.pending[n] = o, true
+		for _, k := range o.Keys() {
+			if child := n.props[k]; child != nil && child.kind != kindAccessor {
+				r.bind(child, o.Get(k))
+			}
+		}
+	case kindArray:
+		if o.ClassName() != "Array" {
+			return
+		}
+		r.live[n], r.pending[n] = o, true
+		length := int(o.Get("length").ToInteger())
+		for i := 0; i < min(length, len(n.items)); i++ {
+			r.bind(n.items[i], o.Get(strconv.Itoa(i)))
+		}
+	}
+}
+
+// value returns the live value for a node, building it when needed.
+func (r *restorer) value(n *stateNode) (goja.Value, error) {
 	if n == nil {
 		return goja.Undefined(), nil
 	}
+	if n.kind == kindRef {
+		return r.value(n.target)
+	}
+	if v, ok := r.live[n]; ok {
+		if r.pending[n] {
+			delete(r.pending, n)
+			if err := r.fill(n, v.(*goja.Object)); err != nil {
+				return nil, err
+			}
+		}
+		return v, nil
+	}
+	v, err := r.build(n)
+	if err == nil {
+		r.live[n] = v
+	}
+	return v, err
+}
+
+func (r *restorer) build(n *stateNode) (goja.Value, error) {
+	vm := r.vm
 	switch n.kind {
-	case kindUndefined:
-		return goja.Undefined(), nil
 	case kindNull:
 		return goja.Null(), nil
 	case kindBool:
@@ -517,38 +598,17 @@ func rebuildValue(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNo
 		return vm.ToValue(n.s), nil
 	case kindBigInt:
 		return rebuildBigInt(vm, n.big)
-	case kindRef:
-		if v, ok := objIDs[n.target]; ok {
-			return v, nil
-		}
-		return goja.Undefined(), nil
 	case kindFunction:
-		// A function defined by a registered module (e.g. linkedom's parseHTML)
-		// closes over module scope that source-recompile cannot recover. Re-link
-		// it to a LIVE instance of the module evaluated on this VM instead.
+		// a module function (e.g. linkedom's parseHTML) closes over module
+		// scope: re-link it to a live instance of the module
 		if n.fnModule != "" {
 			if live, ok := relinkFromModule(vm, n.fnModule, n.fn); ok {
 				return live, nil
 			}
-			// Module unavailable on this VM: fall through to source rebuild,
-			// which keeps self-contained bodies working and fails at call time
-			// only for genuine closures.
 		}
 		return rebuildFunction(vm, n.fn)
-	case kindAccessor:
-		// An accessor alone cannot be a value; rebuild the getter (or a
-		// no-op function for a setter-only accessor) so a property holding
-		// one still carries something callable.
-		src := n.fn
-		if src == "" {
-			src = n.fnSet
-		}
-		return rebuildFunction(vm, src)
 	case kindDate:
-		// Date must be constructed with `new`; a plain call returns a string.
-		if n.date.IsZero() {
-			// Invalid Date was captured as the zero time; rebuild it as
-			// `new Date(NaN)`.
+		if n.date.IsZero() { // Invalid Date
 			return jsNew(vm, "Date", vm.ToValue(math.NaN()))
 		}
 		return jsNew(vm, "Date", vm.ToValue(n.date.UnixMilli()))
@@ -557,15 +617,129 @@ func rebuildValue(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNo
 	case kindTypedArray:
 		return rebuildTypedArray(vm, n)
 	case kindMap:
-		return rebuildMap(vm, objIDs, n)
+		return r.collection(n, "Map", "set")
 	case kindSet:
-		return rebuildSet(vm, objIDs, n)
+		return r.collection(n, "Set", "add")
 	case kindArray:
-		return rebuildArray(vm, objIDs, n)
+		out := vm.NewArray()
+		r.live[n] = out
+		return out, r.fill(n, out)
 	case kindObject:
-		return rebuildObject(vm, objIDs, n)
+		out := vm.NewObject()
+		if n.class != "" {
+			if proto := classPrototype(vm, n.class, n.classSrc); proto != nil {
+				out = vm.CreateObject(proto)
+			}
+		}
+		r.live[n] = out
+		return out, r.fill(n, out)
 	}
 	return goja.Undefined(), nil
+}
+
+// classPrototype finds the class on this VM, or rebuilds it from source when
+// it was declared inside a function.
+func classPrototype(vm *goja.Runtime, name, src string) *goja.Object {
+	var class goja.Value
+	if identifierRe.MatchString(name) {
+		if v, err := vm.RunString("typeof " + name + " === 'function' ? " + name + " : undefined"); err == nil && v.String() == src {
+			class = v
+		}
+	}
+	if class == nil {
+		v, err := rebuildFunction(vm, src)
+		if err != nil {
+			return nil
+		}
+		class = v
+	}
+	proto, _ := class.ToObject(vm).Get("prototype").(*goja.Object)
+	return proto
+}
+
+// fill writes the recorded content of an object or array into o. Properties
+// deleted since the program ran are deleted again.
+func (r *restorer) fill(n *stateNode, o *goja.Object) error {
+	if n.kind == kindArray {
+		if err := o.Set("length", 0); err != nil {
+			return err
+		}
+		for i, item := range n.items {
+			v, err := r.value(item)
+			if err != nil {
+				return err
+			}
+			if err := o.Set(strconv.Itoa(i), v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, k := range o.Keys() {
+		if n.props[k] == nil {
+			_ = o.Delete(k)
+		}
+	}
+	for k, child := range n.props {
+		if err := r.setProp(o, k, child); err != nil {
+			return fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	return nil
+}
+
+func (r *restorer) setProp(o *goja.Object, k string, n *stateNode) error {
+	exists := o.Get(k) != nil
+	switch {
+	case n.kind == kindAccessor:
+		if exists {
+			return nil
+		}
+		return installAccessor(r.vm, o, k, n)
+	case n.kind == kindNative && r.live[n] == nil:
+		return nil
+	}
+	v, err := r.value(n)
+	if err != nil {
+		return err
+	}
+	if exists && o.Get(k).SameAs(v) {
+		return nil
+	}
+	return o.Set(k, v)
+}
+
+// collection rebuilds a Map or Set; registered before its entries so they can
+// refer back to it.
+func (r *restorer) collection(n *stateNode, ctor, adder string) (goja.Value, error) {
+	out, err := jsNew(r.vm, ctor)
+	if err != nil {
+		return nil, err
+	}
+	r.live[n] = out
+	add, ok := goja.AssertFunction(out.ToObject(r.vm).Get(adder))
+	if !ok {
+		return nil, fmt.Errorf("%s.%s is not available", ctor, adder)
+	}
+	entries := make([][]*stateNode, 0, len(n.mapPairs)+len(n.setVals))
+	for _, pair := range n.mapPairs {
+		entries = append(entries, pair[:])
+	}
+	for _, v := range n.setVals {
+		entries = append(entries, []*stateNode{v})
+	}
+	for _, entry := range entries {
+		args := make([]goja.Value, len(entry))
+		for i, e := range entry {
+			if args[i], err = r.value(e); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := add(out, args...); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // rebuildFunction recompiles captured function source with goja.Compile (no
@@ -634,98 +808,6 @@ func rebuildTypedArray(vm *goja.Runtime, n *stateNode) (goja.Value, error) {
 	return jsNew(vm, n.taCtor, elems)
 }
 
-func rebuildMap(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNode) (goja.Value, error) {
-	// Create the empty Map first and register it, so an entry whose value
-	// refers back to the map resolves to the live object. Map must be
-	// constructed with `new`.
-	m, err := jsNew(vm, "Map")
-	if err != nil {
-		return nil, err
-	}
-	objIDs[n] = m
-	setFn, ok := goja.AssertFunction(m.ToObject(vm).Get("set"))
-	if !ok {
-		return nil, fmt.Errorf("Map.set is not available")
-	}
-	for _, pair := range n.mapPairs {
-		k, err := rebuildValue(vm, objIDs, pair[0])
-		if err != nil {
-			return nil, err
-		}
-		v, err := rebuildValue(vm, objIDs, pair[1])
-		if err != nil {
-			return nil, err
-		}
-		if _, err := setFn(m, k, v); err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-func rebuildSet(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNode) (goja.Value, error) {
-	// Set must be constructed with `new`.
-	s, err := jsNew(vm, "Set")
-	if err != nil {
-		return nil, err
-	}
-	objIDs[n] = s
-	addFn, ok := goja.AssertFunction(s.ToObject(vm).Get("add"))
-	if !ok {
-		return nil, fmt.Errorf("Set.add is not available")
-	}
-	for _, v := range n.setVals {
-		rv, err := rebuildValue(vm, objIDs, v)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := addFn(s, rv); err != nil {
-			return nil, err
-		}
-	}
-	return s, nil
-}
-
-func rebuildArray(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNode) (goja.Value, error) {
-	// Register before filling so cycle refs to this array resolve.
-	out := vm.NewArray()
-	objIDs[n] = out
-	for i, item := range n.items {
-		v, err := rebuildValue(vm, objIDs, item)
-		if err != nil {
-			return nil, err
-		}
-		if err := out.Set(strconv.Itoa(i), v); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-func rebuildObject(vm *goja.Runtime, objIDs map[*stateNode]goja.Value, n *stateNode) (goja.Value, error) {
-	out := vm.NewObject()
-	objIDs[n] = out
-	for k, child := range n.props {
-		if child == nil {
-			continue
-		}
-		v, err := rebuildValue(vm, objIDs, child)
-		if err != nil {
-			return nil, err
-		}
-		if child.kind == kindAccessor {
-			if err := installAccessor(vm, out, k, child, objIDs); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := out.Set(k, v); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
 // jsNew constructs a JS value with `new` (the only correct way to build Map,
 // Set, TypedArray, Date and RegExp on a real VM -- a plain call throws
 // "Constructor X requires 'new'").
@@ -757,86 +839,55 @@ func jsConstructor(vm *goja.Runtime, name string) (goja.Callable, error) {
 }
 
 // ---------------------------------------------------------------------------
-// per-version entry points (called from AsyncCallBack)
+// entry points (called from ExtApi.run)
 // ---------------------------------------------------------------------------
 
-// captureStateOnVM captures the extension's own state on the VM that just
-// served a call. It must run ON the loop (goja is not thread-safe); the
-// returned tree holds no VM references and outlives the loop.
-//
-// V1 reads the own properties of the `ext` instance; V2 reads globalThis
-// minus host-owned and base-runtime keys.
-func captureStateOnVM(api *ExtApi, vm *goja.Runtime) *stateNode {
-	c := newCaptureCtx(vm)
-	props := map[string]*stateNode{}
-
+// stateRoot is the object holding the extension's own state: globalThis minus
+// host-owned keys on V2, the ext instance on V1.
+func stateRoot(api *ExtApi, vm *goja.Runtime) (*goja.Object, func(string) bool) {
 	if api.Ext.ApiVersion == "2" {
-		globals := vm.GlobalObject()
-		for _, k := range globals.Keys() {
-			if skipGlobal(k) {
-				continue
-			}
-			if child := captureValue(c, globals.Get(k)); child != nil {
-				props[k] = child
-			}
-		}
-	} else {
-		ext := vm.Get("ext")
-		if ext == nil || goja.IsUndefined(ext) || goja.IsNull(ext) {
-			return nil
-		}
-		o, ok := ext.(*goja.Object)
-		if !ok {
-			return nil
-		}
-		for _, k := range o.Keys() {
-			if child := captureValue(c, o.Get(k)); child != nil {
-				props[k] = child
-			}
-		}
+		return vm.GlobalObject(), skipGlobal
 	}
+	o, ok := vm.Get("ext").(*goja.Object)
+	if !ok || goja.IsNull(o) {
+		return nil, nil
+	}
+	return o, nil
+}
+
+// captureStateOnVM copies the extension's own state. It must run ON the loop
+// (goja is not thread-safe); the tree holds no VM references and outlives it.
+func captureStateOnVM(api *ExtApi, vm *goja.Runtime) *stateNode {
+	root, skip := stateRoot(api, vm)
+	if root == nil {
+		return nil
+	}
+	props := newCaptureCtx(vm).captureProps(root, skip)
 	if len(props) == 0 {
 		return nil
 	}
 	return &stateNode{kind: kindObject, props: props}
 }
 
-// restoreStateOnVM applies a previously recorded snapshot to the VM that is
-// about to serve the next call. It is a no-op when nothing was recorded.
+// restoreStateOnVM applies a snapshot to the VM about to serve the next call.
 // Failures are logged and skipped: a stale snapshot must never break a call.
-func restoreStateOnVM(api *ExtApi, vm *goja.Runtime, root *stateNode) {
-	if root == nil || root.kind != kindObject {
+func restoreStateOnVM(api *ExtApi, vm *goja.Runtime, snapshot *stateNode) {
+	if snapshot == nil || snapshot.kind != kindObject {
 		return
 	}
-	var target *goja.Object
-	if api.Ext.ApiVersion == "2" {
-		target = vm.GlobalObject()
-	} else {
-		ext := vm.Get("ext")
-		o, ok := ext.(*goja.Object)
-		if !ok || goja.IsUndefined(ext) || goja.IsNull(ext) {
-			return
-		}
-		target = o
+	root, _ := stateRoot(api, vm)
+	if root == nil {
+		return
 	}
-
-	objIDs := map[*stateNode]goja.Value{}
-	for k, child := range root.props {
-		if child == nil {
-			continue
+	r := &restorer{vm: vm, live: map[*stateNode]goja.Value{}, pending: map[*stateNode]bool{}}
+	// all live values first, so a reference never rebuilds one of them
+	for k, child := range snapshot.props {
+		if child.kind != kindAccessor {
+			r.bind(child, root.Get(k))
 		}
-		v, err := rebuildValue(vm, objIDs, child)
-		if err != nil {
-			log.Println("restore extension state:", api.Ext.Pkg, "key", k, err)
-			continue
-		}
-		if child.kind == kindAccessor {
-			if err := installAccessor(vm, target, k, child, objIDs); err != nil {
-				log.Println("restore extension accessor:", api.Ext.Pkg, k, err)
-			}
-			continue
-		}
-		if err := target.Set(k, v); err != nil {
+	}
+	for k, child := range snapshot.props {
+		if err := r.setProp(root, k, child); err != nil {
 			log.Println("restore extension state:", api.Ext.Pkg, "key", k, err)
 		}
 	}
@@ -845,7 +896,7 @@ func restoreStateOnVM(api *ExtApi, vm *goja.Runtime, root *stateNode) {
 // installAccessor re-creates a captured getter/setter with
 // Object.defineProperty so the property keeps behaving like an accessor
 // instead of degrading into a data property.
-func installAccessor(vm *goja.Runtime, target *goja.Object, key string, n *stateNode, objIDs map[*stateNode]goja.Value) error {
+func installAccessor(vm *goja.Runtime, target *goja.Object, key string, n *stateNode) error {
 	objVal, err := vm.RunString("Object")
 	if err != nil {
 		return err
@@ -954,11 +1005,9 @@ func findFunctionBySource(vm *goja.Runtime, val goja.Value, src string, depth in
 	return nil, false
 }
 
-// runCapture dispatches captureStateOnVM onto the running loop and returns the
-// resulting tree. The loop must still be alive (the caller runs this before
-// loop.Stop()). Any failure -- including a loop that was already terminated --
-// yields nil, which the caller treats as "keep the previous snapshot".
-func runCapture(api *ExtApi, loop *eventloop.EventLoop) *stateNode {
+// captureState records the state after a call, successful or not. A failed
+// capture keeps the previous snapshot. Returns false when it timed out.
+func (api *ExtApi) captureState(loop *eventloop.EventLoop) bool {
 	done := make(chan *stateNode, 1)
 	if !loop.RunOnLoop(func(vm *goja.Runtime) {
 		defer func() {
@@ -969,16 +1018,16 @@ func runCapture(api *ExtApi, loop *eventloop.EventLoop) *stateNode {
 		}()
 		done <- captureStateOnVM(api, vm)
 	}) {
-		return nil
+		return true
 	}
-	return <-done
-}
-
-// finalizeInstanceState captures the extension state at the end of a
-// successful call and records it. A call that failed never reaches here, which
-// keeps the last good snapshot instead of wiping the extension's state.
-func finalizeInstanceState(api *ExtApi, loop *eventloop.EventLoop) {
-	if node := runCapture(api, loop); node != nil {
-		saveInstanceState(api.Ext.Pkg, node)
+	select {
+	case node := <-done:
+		// a call that outlived a reload must not write into the new version
+		if node != nil && ApiPkgCache.Load(api.Ext.Pkg) == api {
+			saveInstanceState(api.Ext.Pkg, node)
+		}
+		return true
+	case <-time.After(captureTimeout):
+		return false
 	}
 }

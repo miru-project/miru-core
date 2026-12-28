@@ -1,281 +1,164 @@
 package js
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"reflect"
+	"net/url"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/miru-project/miru-core/pkg/event"
-	log "github.com/miru-project/miru-core/pkg/logger"
+	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/miru-project/miru-core/pkg/network"
-	"github.com/miru-project/miru-core/proto/generate/proto"
 )
 
-func createRequestCtor(vm *goja.Runtime) func(call goja.ConstructorCall) *goja.Object {
-	return func(call goja.ConstructorCall) *goja.Object {
-		self := call.This
-		url := ""
-		method := "GET"
-		headers := map[string]string{}
-		body := ""
+// maxRedirects is the limit of the fetch standard
+const maxRedirects = 20
 
-		if len(call.Arguments) > 0 {
-			arg0 := call.Argument(0)
-			if arg0.ExportType().Kind() == reflect.String {
-				url = arg0.String()
-			} else if obj, ok := arg0.Export().(map[string]interface{}); ok {
-				if u, ok := obj["url"].(string); ok {
-					url = u
-				}
-			}
-		}
-		if len(call.Arguments) > 1 {
-			opts := call.Argument(1).ToObject(vm)
-			if v := opts.Get("method"); v != nil && !goja.IsUndefined(v) {
-				method = v.String()
-			}
-			if v := opts.Get("headers"); v != nil && !goja.IsUndefined(v) {
-				if m, ok := v.Export().(map[string]interface{}); ok {
-					for k, val := range m {
-						headers[k] = fmt.Sprint(val)
-					}
-				}
-			}
-			if v := opts.Get("body"); v != nil && !goja.IsUndefined(v) {
-				body = v.String()
-			}
-		}
-
-		self.Set("url", url)
-		self.Set("method", method)
-		self.Set("headers", headers)
-		self.Set("body", body)
-		return self
+// fetchProgram is the web side of fetch (Headers, Request, Response, ...)
+var fetchProgram = sync.OnceValues(func() (*goja.Program, error) {
+	src, err := AssetsFS.ReadFile("assets/fetch.js")
+	if err != nil {
+		return nil, err
 	}
-}
+	return goja.Compile("fetch.js", string(src), true)
+})
 
-// Helper to create a JS constructor for Response
-func createResponseCtor(vm *goja.Runtime) func(call goja.ConstructorCall) *goja.Object {
-	return func(call goja.ConstructorCall) *goja.Object {
-		self := call.This
-		body := ""
-		status := 200
-		statusText := "OK"
-		headers := map[string]string{}
-
-		if len(call.Arguments) > 0 {
-			body = call.Argument(0).String()
-		}
-		if len(call.Arguments) > 1 {
-			opts := call.Argument(1).ToObject(vm)
-			if v := opts.Get("status"); v != nil && !goja.IsUndefined(v) {
-				status = int(v.ToInteger())
-			}
-			if v := opts.Get("statusText"); v != nil && !goja.IsUndefined(v) {
-				statusText = v.String()
-			}
-			if v := opts.Get("headers"); v != nil && !goja.IsUndefined(v) {
-				if m, ok := v.Export().(map[string]interface{}); ok {
-					for k, val := range m {
-						headers[k] = fmt.Sprint(val)
-					}
-				}
-			}
-		}
-
-		self.Set("body", body)
-		self.Set("status", status)
-		self.Set("statusText", statusText)
-		self.Set("headers", headers)
-		self.Set("json", func(call goja.FunctionCall) goja.Value {
-			var v interface{}
-			err := json.Unmarshal([]byte(body), &v)
-			if err != nil {
-				panic(vm.ToValue(err.Error()))
-			}
-			return vm.ToValue(v)
-		})
-		self.Set("text", func(call goja.FunctionCall) goja.Value {
-			return vm.ToValue(body)
-		})
-		return self
-	}
-}
-
-func createAbortSignalCtor() func(call goja.ConstructorCall) *goja.Object {
-	return func(call goja.ConstructorCall) *goja.Object {
-		self := call.This
-		self.Set("aborted", false)
-		self.Set("onabort", nil)
-		self.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-			// No-op for now
-			return goja.Undefined()
-		})
-		return self
-	}
-}
-
-func createAbortControllerCtor(vm *goja.Runtime) func(call goja.ConstructorCall) *goja.Object {
-	return func(call goja.ConstructorCall) *goja.Object {
-		self := call.This
-		// Create signal object
-		signalObj := vm.NewObject()
-		signalObj.Set("aborted", false)
-		signalObj.Set("onabort", nil)
-		signalObj.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-			// No-op for now
-			return goja.Undefined()
-		})
-		self.Set("signal", signalObj)
-		self.Set("abort", func(call goja.FunctionCall) goja.Value {
-			signalObj.Set("aborted", true)
-			// Call onabort if set
-			onabort := signalObj.Get("onabort")
-			if onabort != nil && !goja.IsUndefined(onabort) && onabort != goja.Null() {
-				if fn, ok := goja.AssertFunction(onabort); ok {
-					_, _ = fn(goja.Undefined(), nil)
-				}
-			}
-			return goja.Undefined()
-		})
-		return self
-	}
-}
-
-func (api *ExtApi) initFetch(vm *goja.Runtime, job *Job) {
+func (api *ExtApi) initFetch(vm *goja.Runtime, loop *eventloop.EventLoop) error {
 	pkg := api.Ext.Pkg
-	vm.Set("Request", createRequestCtor(vm))
-	vm.Set("Response", createResponseCtor(vm))
-	vm.Set("AbortSignal", createAbortSignalCtor())
-	vm.Set("AbortController", createAbortControllerCtor(vm))
 
-	// __fetch(resource, options) - internal Go function
-	api.service.createSingleChannel(vm, "__fetch", job, func(call goja.FunctionCall, resolve func(any) error) any {
-		var fetchUrl string
-		requestOptions := network.RequestOptions{
-			Headers: make(map[string]string),
-			Method:  "GET",
+	// __fetch(url, options): host half of fetch()
+	api.setAsyncFunction(vm, loop, "__fetch", func(call goja.FunctionCall) (hostWork, error) {
+		target := call.Argument(0).String()
+		opts, _ := call.Argument(1).Export().(map[string]any)
+		redirect, _ := opts["redirect"].(string)
+
+		options := requestOptionsFromJS(opts)
+		mapJSBodyOptions(opts)
+		if v, ok := opts["request_body"].(string); ok {
+			options.RequestBody = v
 		}
-
-		arg0 := call.Argument(0)
-		var optsVal any
-
-		if arg0.ExportType().Kind() == reflect.String {
-			fetchUrl = arg0.String()
-			if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
-				optsVal = call.Argument(1).Export()
-			}
-		} else if obj, ok := arg0.Export().(map[string]any); ok {
-			if u, ok := obj["url"].(string); ok {
-				fetchUrl = u
-			}
-			optsVal = arg0.Export()
-		} else {
-			panic("Miru_core(fetch): resource is not String or Object")
-		}
-
-		if optsVal != nil {
-			if m, ok := optsVal.(map[string]any); ok {
-				mapJSBodyOptions(m)
-				if v, ok := m["method"].(string); ok {
-					requestOptions.Method = v
-				}
-				if v, ok := m["headers"].(map[string]any); ok {
-					for k, val := range v {
-						requestOptions.Headers[k] = fmt.Sprint(val)
-					}
-				}
-				if v, ok := m["body"].(string); ok {
-					requestOptions.RequestBody = v
-				}
-				if v, ok := m["timeout"].(float64); ok {
-					requestOptions.Timeout = int(v)
-				} else if v, ok := m["timeout"].(int64); ok {
-					requestOptions.Timeout = int(v)
-				}
-				if tlsCfg, ok := m["tls_config"].(map[string]any); ok {
-					requestOptions.TLSConfig = &network.TLSConfig{}
-					if v, ok := tlsCfg["profile"].(string); ok {
-						requestOptions.TLSConfig.Profile = v
-					}
-					if v, ok := tlsCfg["userAgent"].(string); ok {
-						requestOptions.TLSConfig.UserAgent = v
-					}
-					if v, ok := tlsCfg["disableRedirect"].(bool); ok {
-						requestOptions.TLSConfig.DisableRedirect = v
-					}
-					if v, ok := tlsCfg["insecureSkipVerify"].(bool); ok {
-						requestOptions.TLSConfig.InsecureSkipVerify = v
-					}
-				}
+		if tls, ok := opts["tls_config"].(map[string]any); ok {
+			cfg := &network.TLSConfig{DisableRedirect: true} // followed here
+			cfg.Profile, _ = tls["profile"].(string)
+			cfg.UserAgent, _ = tls["userAgent"].(string)
+			cfg.InsecureSkipVerify, _ = tls["insecureSkipVerify"].(bool)
+			options.TLSConfig = cfg
+			if manual, _ := tls["disableRedirect"].(bool); manual {
+				redirect = "manual"
 			}
 		}
 
-		start := time.Now()
-		res, err := network.Request[string](fetchUrl, &requestOptions, network.ReadAll)
-		duration := time.Since(start).Milliseconds()
-
-		// Capture event for dev mode if anyone is listening
-		if event.GlobalBus.HasSubscribers() {
-			status := res.StatusCode
-			resHeaders := fmt.Sprintf("%v", res.Headers)
-
-			resBody := res.Body
-			if len(resBody) > 100<<10 {
-				resBody = resBody[:100<<10]
+		return func() (any, error) {
+			res, finalURL, err := fetchFollowing(pkg, target, options, redirect)
+			if err != nil {
+				return nil, networkError(finalURL, err)
 			}
-
-			go func(s int, h string, b string) {
-				event.SendDevNetwork(&proto.DevNetworkEvent{
-					Package:         pkg,
-					Url:             fetchUrl,
-					Method:          requestOptions.Method,
-					Status:          int32(s),
-					Duration:        duration,
-					Timestamp:       time.Now().UnixMilli(),
-					RequestHeaders:  fmt.Sprintf("%v", requestOptions.Headers),
-					RequestBody:     requestOptions.RequestBody,
-					ResponseHeaders: h,
-					ResponseBody:    b,
-				})
-			}(status, resHeaders, resBody)
-		}
-
-		if err != nil {
-			panic(err.Error())
-		}
-
-		headers := res.Headers
-		status := res.StatusCode
-
-		return map[string]any{
-			"status":     status,
-			"statusText": http.StatusText(status),
-			"ok":         status >= 200 && status < 300,
-			"headers":    headers,
-			"data":       res.Body,
-			"_isFetch":   true,
-		}
+			return map[string]any{
+				"status":     res.StatusCode,
+				"statusText": http.StatusText(res.StatusCode),
+				"headers":    res.Headers,
+				"data":       res.Body,
+				"url":        finalURL,
+				"redirected": finalURL != target,
+				"bytes": func(goja.FunctionCall) goja.Value {
+					return vm.ToValue(vm.NewArrayBuffer([]byte(res.Body)))
+				},
+			}, nil
+		}, nil
 	})
 
-	// Define global fetch in JS
-	_, err := vm.RunString(`
-		globalThis.fetch = async (url, options) => {
-			const res = await __fetch(url, options);
-			if (res && res._isFetch) {
-				return new Response(res.data, {
-					status: res.status,
-					statusText: res.statusText,
-					headers: res.headers
-				});
-			}
-			return res;
-		};
-	`)
+	program, err := fetchProgram()
 	if err != nil {
-		log.Println("Error setting global fetch:", err)
+		return err
 	}
+	v, err := vm.RunProgram(program)
+	if err != nil {
+		return err
+	}
+	install, ok := goja.AssertFunction(v)
+	if !ok {
+		return errors.New("fetch.js is not a function")
+	}
+	encode := func(s string) goja.ArrayBuffer { return vm.NewArrayBuffer([]byte(s)) }
+	decode := func(b goja.ArrayBuffer) string { return strings.ToValidUTF8(string(b.Bytes()), "\uFFFD") }
+	_, err = install(goja.Undefined(), vm.Get("__fetch"), vm.ToValue(encode), vm.ToValue(decode))
+	return err
+}
+
+// fetchFollowing performs the request and follows redirects as the fetch
+// standard does. Returns the URL that answered.
+func fetchFollowing(pkg, target string, options network.RequestOptions, mode string) (network.Response[string], string, error) {
+	for hops := 0; ; hops++ {
+		start := time.Now()
+		res, err := network.Request[string](target, &options, network.ReadAll)
+		reportNetwork(pkg, target, &options, start, res.StatusCode, res.Headers, res.Body[:min(len(res.Body), 100<<10)])
+		if err != nil {
+			return res, target, err
+		}
+		location := redirectLocation(res)
+		if location == "" || mode == "manual" {
+			return res, target, nil
+		}
+		if mode == "error" {
+			return res, target, fmt.Errorf("unexpected redirect to %s", location)
+		}
+		if hops == maxRedirects {
+			return res, target, errors.New("too many redirects")
+		}
+		if target, err = followRedirect(target, location, res.StatusCode, &options); err != nil {
+			return res, target, err
+		}
+	}
+}
+
+func redirectLocation(res network.Response[string]) string {
+	switch res.StatusCode {
+	case 301, 302, 303, 307, 308:
+		for k, v := range res.Headers {
+			if strings.EqualFold(k, "Location") {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// followRedirect resolves the next URL and adapts the request: a redirected
+// form post becomes a GET, credentials never go to another origin.
+func followRedirect(from, location string, status int, options *network.RequestOptions) (string, error) {
+	base, err := url.Parse(from)
+	if err != nil {
+		return from, err
+	}
+	next, err := base.Parse(location)
+	if err != nil {
+		return from, err
+	}
+	if next.Scheme != "http" && next.Scheme != "https" {
+		return from, fmt.Errorf("redirect to unsupported URL %s", location)
+	}
+
+	var drop []string
+	if (status == 303 && options.Method != "HEAD") || (status <= 302 && options.Method == "POST") {
+		options.Method = "GET"
+		options.RequestBody, options.RequestBodyRaw = "", nil
+		drop = append(drop, "Content-Type", "Content-Length", "Content-Encoding", "Content-Language", "Content-Location")
+	}
+	if next.Scheme != base.Scheme || next.Host != base.Host {
+		drop = append(drop, "Authorization", "Cookie", "Host")
+	}
+	options.Headers = maps.Clone(options.Headers)
+	maps.DeleteFunc(options.Headers, func(k, _ string) bool {
+		for _, name := range drop {
+			if strings.EqualFold(k, name) {
+				return true
+			}
+		}
+		return false
+	})
+	return next.String(), nil
 }

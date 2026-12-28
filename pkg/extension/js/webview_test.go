@@ -55,13 +55,12 @@ func newWebviewVM(t *testing.T) (*goja.Runtime, *eventloop.EventLoop) {
 	loop := eventloop.NewEventLoop()
 	loop.Start()
 	t.Cleanup(func() { loop.Stop() })
-	job := &Job{loop: loop}
 	api := &ExtApi{
 		Ext:     &extension.Extension{Pkg: "testjs"},
 		service: &ExtBaseService{},
 	}
 	loop.RunOnLoop(func(vm *goja.Runtime) {
-		api.registerFunction(vm, *job)
+		api.registerFunction(vm, loop)
 	})
 	return vm, loop
 }

@@ -65,13 +65,12 @@ func newFetchVM(t *testing.T) (*goja.Runtime, *eventloop.EventLoop) {
 	loop := eventloop.NewEventLoop()
 	loop.Start()
 	t.Cleanup(func() { loop.Stop() })
-	job := &Job{loop: loop}
 	api := &ExtApi{
 		Ext:     &extension.Extension{Pkg: "testjs"},
 		service: &ExtBaseService{},
 	}
 	loop.RunOnLoop(func(vm *goja.Runtime) {
-		api.initFetch(vm, job)
+		api.initFetch(vm, loop)
 	})
 	return vm, loop
 }

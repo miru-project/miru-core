@@ -3,124 +3,102 @@ package js
 import (
 	"errors"
 	"fmt"
-	"time"
-
-	log "github.com/miru-project/miru-core/pkg/logger"
+	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/eventloop"
 )
 
-type PromiseResult struct {
-	promise *goja.Promise
-	err     error
-}
+// hostWork is the blocking half of a host primitive; runs off the loop and
+// must not touch the VM
+type hostWork func() (any, error)
 
-// Create a go routine that check Promise is fulfilled or rejected
-// and return the result
-func await(promise *goja.Promise) (any, error) {
-	done := make(chan int)
-	var dataOut any
-	go func() {
-		defer close(done)
-
-		for promise.State() == goja.PromiseStatePending {
-			time.Sleep(50 * time.Millisecond)
-		}
-
-	}()
-	<-done
-	switch promise.State() {
-	case goja.PromiseStateFulfilled:
-
-		o := promise.Result().Export()
-		return o, nil
-
-	default: // case goja.PromiseStateRejected:
-
-		state := promise.State()
-		log.Println(state)
-		resVal := promise.Result()
-		if resVal == nil {
-			return dataOut, errors.New("Js exception: null result")
-		}
-		switch resVal.(type) {
-		case *goja.Object:
-			res := resVal.(*goja.Object)
-			err := res.GetOwnPropertyNames()
-			errStr := "Js exception:"
-			for _, v := range err {
-				errStr += fmt.Sprintln(v, ":", res.Get(v).String())
-			}
-			return dataOut, errors.New(errStr)
-		case goja.Value:
-			return dataOut, errors.New(promise.Result().String())
-		default:
-			return dataOut, errors.New("Js exception")
-		}
-	}
-}
-
-// Promise for creating a single channel
-func (ser *ExtBaseService) resolvePromise(resolve func(any) error, reason any, job *Job) {
-
-	job.Done()
-	resolve(reason)
-
-}
-func (ser *ExtBaseService) rejectPromise(reject func(any) error, reason any, job *Job) {
-
-	job.Done()
-	reject(reason)
-}
-
-// Create a single channel
-func (ser *ExtBaseService) createSingleChannel(vm *goja.Runtime, name string, job *Job, fun func(call goja.FunctionCall, resolve func(any) error) any) {
-
-	vm.Set(name, func(call goja.FunctionCall) goja.Value {
+// setAsyncFunction exposes a promise-returning host primitive. prepare reads
+// the arguments on the loop, the returned work runs on its own goroutine and
+// the promise is settled back on the loop: goja is not goroutine-safe.
+func (api *ExtApi) setAsyncFunction(vm *goja.Runtime, loop *eventloop.EventLoop, name string, prepare func(goja.FunctionCall) (hostWork, error)) {
+	api.setFunction(vm, name, func(call goja.FunctionCall) goja.Value {
 		promise, resolve, reject := vm.NewPromise()
-		// 增加一個等待事件
-		job.Add()
-		// 異步方法
+		work, err := prepare(call)
+		if err != nil {
+			_ = reject(hostError(vm, err))
+			return vm.ToValue(promise)
+		}
 		go func() {
-
-			defer func() {
-				if r := recover(); r != nil {
-					log.Println("Recovered from panic:", r)
-					ser.rejectPromise(reject, r, job)
+			value, err := runHostWork(work)
+			loop.RunOnLoop(func(vm *goja.Runtime) {
+				if err != nil {
+					_ = reject(hostError(vm, err))
+					return
 				}
-			}()
-
-			// Use RunOnLoop to dispatch function to event goroutine
-			reason := fun(call, resolve)
-			ser.resolvePromise(resolve, reason, job)
-
+				_ = resolve(value)
+			})
 		}()
-		// 返回 promise
 		return vm.ToValue(promise)
 	})
 }
 
-func handlePromise(o goja.Value, res chan PromiseResult, e error) {
-	if e != nil {
-		// This kind of error happens before the async function is called
-		res <- PromiseResult{err: e}
+func runHostWork(work hostWork) (value any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			value, err = nil, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return work()
+}
+
+// await hands the settled value to settle. Runs on the loop; a plain value
+// counts as already fulfilled, so non-async functions work too.
+func await(vm *goja.Runtime, v goja.Value, settle func(any, error)) {
+	if _, ok := v.Export().(*goja.Promise); !ok {
+		settle(v.Export(), nil)
 		return
 	}
-	out := o.Export()
-	if out == nil {
-		res <- PromiseResult{promise: &goja.Promise{}}
-		return
-	}
-	// Because it eval async funcion the value become a promise and send to channel
-	outVal := o.Export()
-	if outVal == nil {
-		res <- PromiseResult{promise: &goja.Promise{}}
-		return
-	}
-	p, ok := outVal.(*goja.Promise)
+	then, ok := goja.AssertFunction(v.ToObject(vm).Get("then"))
 	if !ok {
-		res <- PromiseResult{err: fmt.Errorf("result is not a promise: %v", outVal)}
+		settle(nil, errors.New("promise has no then()"))
 		return
 	}
-	res <- PromiseResult{promise: p}
+	_, err := then(v,
+		vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			settle(call.Argument(0).Export(), nil)
+			return goja.Undefined()
+		}),
+		vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			settle(nil, rejectionError(call.Argument(0)))
+			return goja.Undefined()
+		}))
+	if err != nil {
+		settle(nil, err)
+	}
+}
+
+// rejectionError turns a rejection reason into a readable Go error
+func rejectionError(reason goja.Value) error {
+	o, ok := reason.(*goja.Object)
+	if !ok {
+		return errors.New(reason.String())
+	}
+	if err, ok := o.Export().(error); ok {
+		return err
+	}
+	// vm.NewGoError keeps the original error in value, fetch() the failure in cause
+	for _, e := range []goja.Value{o, o.Get("cause")} {
+		if e, ok := e.(*goja.Object); ok {
+			if v := e.Get("value"); v != nil {
+				if err, ok := v.Export().(error); ok {
+					return err
+				}
+			}
+		}
+	}
+	if stack := o.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
+		return errors.New("Js exception: " + strings.TrimSpace(stack.String()))
+	}
+	var b strings.Builder
+	b.WriteString("Js exception:")
+	for _, k := range o.GetOwnPropertyNames() {
+		fmt.Fprintf(&b, " %s: %s", k, o.Get(k))
+	}
+	return errors.New(b.String())
 }

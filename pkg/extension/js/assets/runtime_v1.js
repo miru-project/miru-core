@@ -1,8 +1,22 @@
-// ################# These lines reserve for go fmt.sprintf ################# //
-const pkg = '%s';
-const name = '%s';
-const website = '%s';
-// ################# These lines reserve for go fmt.sprintf ################# //
+const { pkg, name, website } = globalThis.__miruExt ?? {}; // set by the host
+
+const __parseBody = (body) => {
+  try {
+    return JSON.parse(body);
+  } catch (e) {
+    return body;
+  }
+};
+// Miru-Url header overrides base; the caller's options are never modified
+const __request = async (base, url, options) => {
+  options = options || {};
+  const { "Miru-Url": miruUrl, ...headers } = options.headers || {};
+  return __parseBody(await jsRequest((miruUrl || base) + url, { ...options, headers, method: options.method || "get" }));
+};
+const __rawRequest = async (url, options) => {
+  options = options || {};
+  return __parseBody(await jsRequest(url, { ...options, headers: options.headers || {}, method: options.method || "GET" }));
+};
 
 class V1Element {
   constructor(document) {
@@ -13,7 +27,6 @@ class V1Element {
 
   querySelector(selector) {
     this.document= this.document.querySelector(selector);
-    // console.log(this.document)
     this.content = this.document.outerHTML;
     return this;
   }
@@ -62,34 +75,12 @@ class Extension {
     this.webSite = webSite;
   }
 
-  settingKeys = [];
-
   async request(url, options) {
-    options = options || {};
-    options.headers = options.headers || {};
-    const miruUrl = options.headers["Miru-Url"] || this.webSite;
-    options.method = options.method || "get";
-    if (options.headers["Miru-Url"]) {
-      delete options.headers["Miru-Url"];
-    }
-    const res = await jsRequest(miruUrl + url, options);
-    try {
-      return JSON.parse(res);
-    } catch (e) {
-      return res;
-    }
+    return __request(this.webSite, url, options);
   }
 
   async rawRequest(url, options) {
-    options = options || {};
-    options.headers = options.headers || {};
-    options.method = options.method || "GET";
-    const message = await jsRequest(url,options)
-    try {
-      return JSON.parse(message);
-    } catch (e) {
-      return message;
-    }
+    return __rawRequest(url, options);
   }
 
   // openWebView: request through a random real-browser identity
@@ -107,7 +98,7 @@ class Extension {
   }
 
   queryXPath(content, selector) {
-    return new XPathNode(content, selector, this.extension);
+    throw new Error("queryXPath is not supported, use querySelector");
   }
   querySelectorAll(content, selector) {
     const {parseHTML} = require("linkedom")
@@ -173,12 +164,11 @@ class Extension {
   }
 
   async registerSetting(settings) {
-    console.log("Register setting:", settings);
-    // this.settingKeys.push(settings.key);
     return await registerSetting(settings);
   }
 
   async setSetting(key, value) {
+    return setSetting(key, value);
   }
 
   async listCookies(url) {
@@ -203,41 +193,13 @@ class Extension {
 // snapshots the `ext` instance's own properties after every call and restores
 // them at the start of the next one (see the comment above). pkg/name/website
 // are injected by the host (the sprintf placeholders at the top of this file).
-const settingKeys = [];
 const Miru = {
-  pkg: pkg,
-  name: name,
-  website: website,
-  request: async (url, options) => {
-    options = options || {};
-    options.headers = options.headers || {};
-    const miruUrl = options.headers["Miru-Url"] || website;
-    options.method = options.method || "get";
-    if (options.headers["Miru-Url"]) {
-      delete options.headers["Miru-Url"];
-    }
-    const res = await jsRequest(miruUrl + url, options);
-    try {
-      return JSON.parse(res);
-    } catch (e) {
-      return res;
-    }
-  },
-  rawRequest: async (url, options) => {
-    options = options || {};
-    options.headers = options.headers || {};
-    options.method = options.method || "GET";
-    const message = await jsRequest(url, options);
-    try {
-      return JSON.parse(message);
-    } catch (e) {
-      return message;
-    }
-  },
-  // openWebView: request through a random real-browser identity
-  // (TLS fingerprint / JA3-JA4 + matching User-Agent), returns
-  // { status, headers, data, identity: { profile, userAgent } }
-  openWebView: async (url, options) => {
-    return await openWebView(url, options);
-  },
-}
+  pkg,
+  name,
+  website,
+  request: (url, options) => __request(website, url, options),
+  rawRequest: (url, options) => __rawRequest(url, options),
+  // random real-browser identity (TLS fingerprint + matching User-Agent),
+  // returns { status, headers, data, identity: { profile, userAgent } }
+  openWebView: (url, options) => openWebView(url, options),
+};

@@ -6,6 +6,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/console"
+	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
 	"github.com/dop251/goja_nodejs/url"
 	errorhandle "github.com/miru-project/miru-core/pkg/errorHandle"
@@ -18,52 +19,22 @@ type DevPrinter struct {
 	Pkg string
 }
 
-func (p *DevPrinter) Log(s string) {
-	event.SendDevLog(&proto.DevLogEvent{
-		Package:   p.Pkg,
-		Message:   s,
-		Level:     "info",
-		Timestamp: time.Now().UnixMilli(),
-	})
-	log.Println(fmt.Sprintf("[%s] %s", p.Pkg, s))
-}
+func (p *DevPrinter) Log(s string)   { p.emit("info", "", s) }
+func (p *DevPrinter) Warn(s string)  { p.emit("warn", "WARN: ", s) }
+func (p *DevPrinter) Error(s string) { p.emit("error", "ERROR: ", s) }
 
-func (p *DevPrinter) Warn(s string) {
+func (p *DevPrinter) emit(level, prefix, s string) {
 	event.SendDevLog(&proto.DevLogEvent{
 		Package:   p.Pkg,
 		Message:   s,
-		Level:     "warn",
+		Level:     level,
 		Timestamp: time.Now().UnixMilli(),
 	})
-	log.Println(fmt.Sprintf("[%s] WARN: %s", p.Pkg, s))
-}
-
-func (p *DevPrinter) Error(s string) {
-	event.SendDevLog(&proto.DevLogEvent{
-		Package:   p.Pkg,
-		Message:   s,
-		Level:     "error",
-		Timestamp: time.Now().UnixMilli(),
-	})
-	log.Println(fmt.Sprintf("[%s] ERROR: %s", p.Pkg, s))
+	log.Println(fmt.Sprintf("[%s] %s%s", p.Pkg, prefix, s))
 }
 
 func initModule() {
 	linkeDom := string(errorhandle.HandleFatal(fs.ReadFile("assets/linkedom/worker.js")))
-	linkeDomProgram, e := goja.Compile("linkedom.js", linkeDom, true)
-	vm := goja.New()
-	vm.RunProgram(linkeDomProgram)
-
-	parseHtmlVal := vm.Get("parseHTML")
-	if parseHtmlVal != nil && !goja.IsUndefined(parseHtmlVal) {
-		if _, ok := parseHtmlVal.Export().(func(goja.FunctionCall) goja.Value); ok {
-			log.Println("parseHTML loaded")
-		}
-	}
-
-	if e != nil {
-		log.Println("Error executing linkedom:", e)
-	}
 	RegisterJSModule("linkedom", linkeDom, func(vm *goja.Runtime, module *goja.Object) {
 	})
 
@@ -135,7 +106,7 @@ func initModule() {
 }
 
 // Init nodeJs module
-func (api *ExtApi) addModule(module *require.RequireModule, vm *goja.Runtime, job *Job) {
+func (api *ExtApi) addModule(module *require.RequireModule, vm *goja.Runtime, loop *eventloop.EventLoop) {
 	initCrypto(vm)
 	url.Enable(vm)
 	consoleObj := vm.NewObject()
@@ -144,5 +115,7 @@ func (api *ExtApi) addModule(module *require.RequireModule, vm *goja.Runtime, jo
 	console.RequireWithPrinter(&DevPrinter{Pkg: api.Ext.Pkg})(vm, consoleObj)
 	vm.Set("console", exportsObj)
 	vm.Set("require", module.Require)
-	api.initFetch(vm, job)
+	if err := api.initFetch(vm, loop); err != nil {
+		log.Println("Error installing fetch:", err)
+	}
 }

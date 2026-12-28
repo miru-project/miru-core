@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/miru-project/miru-core/pkg/extension"
 	"github.com/miru-project/miru-core/pkg/torrent"
@@ -27,7 +26,7 @@ func Latest[T any](pkg string, page int) ([]*T, error) {
 	if e != nil {
 		return nil, e
 	}
-	res, err := api.asyncCallBack(api, pkg, fmt.Sprintf(api.latestEval, page))
+	res, err := api.invoke("latest", page)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +39,7 @@ func Search[T proto.ExtensionListItem](pkg string, page int, kw string, filter *
 	if e != nil {
 		return nil, e
 	}
-	res, err := api.asyncCallBack(api, pkg, fmt.Sprintf(api.searchEval, kw, page, filterToJsLiteral(filter)))
+	res, err := api.invoke("search", kw, page, filterToJs(filter))
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +67,7 @@ func Watch(pkg string, watchLink string) (any, *extension.Extension, error) {
 		return nil, nil, e
 	}
 
-	o, e := api.asyncCallBack(api, pkg, fmt.Sprintf(api.watchEval, watchLink))
+	o, e := api.invoke("watch", watchLink)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -93,7 +92,7 @@ func Detail[T proto.ExtensionDetail](pkg string, url string) (*T, error) {
 	if e != nil {
 		return nil, e
 	}
-	res, err := api.asyncCallBack(api, pkg, fmt.Sprintf(api.detailEval, url))
+	res, err := api.invoke("detail", url)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +117,7 @@ func Mirror(pkg string, watchUrl string) (any, error) {
 	if api.Ext.ApiVersion != "2" {
 		return nil, fmt.Errorf("mirror is only supported on the V2 extension API; package %q uses API %q", pkg, api.Ext.ApiVersion)
 	}
-	res, err := api.asyncCallBack(api, pkg, fmt.Sprintf(api.mirrorEval, watchUrl))
+	res, err := api.invoke("mirror", watchUrl)
 	if err != nil {
 		return "", err
 	}
@@ -144,11 +143,11 @@ func CreateFilter(pkg string, filter *proto.FilterSelection) (map[string]*proto.
 	if e != nil {
 		return nil, e
 	}
-	filterLiteral := filterToJsLiteral(filter)
-	if filterLiteral == "null" {
-		filterLiteral = ""
+	var args []any
+	if f := filterToJs(filter); f != nil {
+		args = append(args, f)
 	}
-	res, err := api.asyncCallBack(api, pkg, fmt.Sprintf(api.createFilterEval, filterLiteral))
+	res, err := api.invoke("createFilter", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -494,46 +493,17 @@ func toStringMap(raw any) map[string]string {
 	return out
 }
 
-// filterToJsLiteral converts a proto.FilterSelection into a JavaScript object
-// literal string that can be embedded in a goja eval. The shape mirrors
-// what the JS extension runtime already expects:
-//
-//	{ "<filter name>": "<single value>" | ["<val1>", "<val2>", ...] }
-//
-// A nil or empty proto yields the string "null" (JS null literal).
-// This is the ONLY place a string appears in the filter pipeline, and it is
-// deliberate: goja needs a JS object literal, and this function generates one
-// directly from the proto without any intermediate JSON string parsing.
-func filterToJsLiteral(p *proto.FilterSelection) string {
+// filterToJs converts a selection to what extensions expect, nil when empty.
+// Values are always arrays: V1 extensions index them (filter["categories"][0]).
+func filterToJs(p *proto.FilterSelection) map[string][]string {
 	if p == nil || len(p.Selections) == 0 {
-		return "null"
+		return nil
 	}
-	var buf strings.Builder
-
-	buf.WriteByte('{')
-	first := true
+	out := make(map[string][]string, len(p.Selections))
 	for name, sv := range p.Selections {
-		if sv == nil {
-			continue
+		if sv != nil {
+			out[name] = append([]string{}, sv.Values...)
 		}
-		vals := sv.Values
-		if !first {
-			buf.WriteByte(',')
-		}
-		first = false
-		fmt.Fprintf(&buf, "%q:", name)
-		// Always emit an array: V1 extensions index filter values
-		// (filter["categories"][0]), so a bare string would give a
-		// single character and break category/list lookups.
-		buf.WriteByte('[')
-		for i, v := range vals {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			fmt.Fprintf(&buf, "%q", v)
-		}
-		buf.WriteByte(']')
 	}
-	buf.WriteByte('}')
-	return buf.String()
+	return out
 }
