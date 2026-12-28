@@ -127,9 +127,10 @@ func InitProgram(configPath *string) {
 	// any code that can panic (including startMemoryMonitor below) runs.
 	log.InitLog(filepath.Dir(*configPath))
 
-	// Start the memory/GC monitor right after logging so it covers as much of
-	// the program lifetime as possible while still having a working crash log.
-	startMemoryMonitor()
+	// Memory/GC line every 10 s, only when asked for
+	if os.Getenv("MIRU_MEM_LOG") != "" {
+		startMemoryMonitor()
+	}
 
 	if _, err := os.Stat(*configPath); os.IsNotExist(err) {
 		log.Printf("Configuration file not found at %s, creating with default settings", *configPath)

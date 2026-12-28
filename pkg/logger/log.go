@@ -2,112 +2,81 @@ package logger
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
 )
 
-var mirulogger *log.Logger
+const crashFileName = "miru_core_crash.log"
 
 // crashFile receives dedicated, identifiable crash entries so the Flutter
 // client can export miru_core crashes without scraping the runtime log.
-var crashFile *os.File
+var (
+	crashMu   sync.Mutex
+	crashFile *cappedFile
+)
 
+// InitLog sends the standard logger, and with it every log call of the core,
+// to miru_core.log. An unwritable folder leaves stderr only.
 func InitLog(logFolder string) {
-	outLogFile, e := os.Create(filepath.Join(logFolder, "miru_core.log"))
-	if e != nil {
-		panic(fmt.Sprintf("Failed to create log file: %v", e))
+	w := &lineWriter{}
+	file, err := openCapped(filepath.Join(logFolder, "miru_core.log"))
+	if err == nil {
+		w.out = append(w.out, file)
 	}
-	mirulogger = log.New(outLogFile, "[Miru Core] ", log.LstdFlags)
+	if stderrIsRead() {
+		w.out = append(w.out, os.Stderr)
+	}
+	log.SetFlags(0) // lineWriter adds the time
+	log.SetOutput(w)
+	if err != nil {
+		log.Println("Failed to open log file:", err)
+	}
+	log.Println("Miru Core starting")
 
-	// Crash log accumulates across runs (append) so no crash is lost on
-	// restart; fall back to the main log file if it cannot be opened.
-	cf, ce := os.OpenFile(
-		filepath.Join(logFolder, "miru_core_crash.log"),
-		os.O_CREATE|os.O_APPEND|os.O_WRONLY,
-		0o644,
-	)
-	if ce != nil {
-		crashFile = outLogFile
-	} else {
+	if cf, err := openCapped(filepath.Join(logFolder, crashFileName)); err == nil {
+		crashMu.Lock()
 		crashFile = cf
+		crashMu.Unlock()
 	}
 }
 
-// LogCrash writes a single identified crash entry to the dedicated crash log
-// and mirrors it to stderr so it is never silently lost. If InitLog has not
-// run yet (or failed to open the files), the entry is appended to
-// miru_core_crash.log in the process working directory so very early startup
-// crashes are still persisted instead of reaching stderr only.
+// stderrIsRead is false for /dev/null, the stderr of Android apps
+func stderrIsRead() bool {
+	st, err := os.Stderr.Stat()
+	if err != nil {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(st, null)
+}
+
+// LogCrash writes a crash entry to the crash log and stderr. Before InitLog
+// the crash log is in the working directory, so early startup crashes are
+// persisted too.
 func LogCrash(s string) {
-	ensureCrashFile()
-	if crashFile != nil {
-		fmt.Fprintln(crashFile, s)
-	}
-	log.Println(s)
-}
-
-// ensureCrashFile lazily opens a fallback crash log exactly once. InitLog
-// normally provides crashFile; this covers panics raised before InitLog ran,
-// where losing the entry entirely would defeat the crash-reporting pipeline.
-var ensureCrashFileOnce sync.Once
-
-func ensureCrashFile() {
-	ensureCrashFileOnce.Do(func() {
-		if crashFile != nil {
-			return
-		}
-		cf, ce := os.OpenFile(
-			"miru_core_crash.log",
-			os.O_CREATE|os.O_APPEND|os.O_WRONLY,
-			0o644,
-		)
-		if ce == nil {
+	entry := append(redact([]byte(s)), '\n')
+	crashMu.Lock()
+	if crashFile == nil {
+		if cf, err := openCapped(crashFileName); err == nil {
 			crashFile = cf
 		}
-	})
+	}
+	if crashFile != nil {
+		_, _ = crashFile.Write(entry)
+	}
+	crashMu.Unlock()
+	_, _ = os.Stderr.Write(entry)
+	if log.Writer() != io.Writer(os.Stderr) {
+		log.Println("crash recorded in", crashFileName)
+	}
 }
 
-// Export logging functions
-func Printf(format string, v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Printf(format, v...)
-	}
-	log.Printf(format, v...)
-}
-
-func Println(v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Println(v...)
-	}
-	log.Println(v...)
-
-}
-
-func Fatalf(format string, v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Fatalf(format, v...)
-	}
-	log.Fatalf(format, v...)
-}
-
-func Fatalln(v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Fatalln(v...)
-	}
-	log.Fatalln(v...)
-}
-func Fatal(v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Fatal(v...)
-	}
-	log.Fatal(v...)
-}
-
-func Print(v ...interface{}) {
-	if mirulogger != nil {
-		mirulogger.Print(v...)
-	}
-	log.Print(v...)
-}
+func Printf(format string, v ...any) { log.Printf(format, v...) }
+func Println(v ...any)               { log.Println(v...) }
+func Print(v ...any)                 { log.Print(v...) }
+func Fatalf(format string, v ...any) { log.Fatal(fmt.Sprintf(format, v...)) }
+func Fatalln(v ...any)               { log.Fatalln(v...) }
+func Fatal(v ...any)                 { log.Fatal(v...) }

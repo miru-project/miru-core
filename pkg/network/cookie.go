@@ -54,14 +54,12 @@ func initCookieJar() {
 	dir := filepath.Join(homeDir, "Documents", "miru")
 	if runtime.GOOS == "android" {
 		dir = config.Global.CookieStoreLoc
-		log.Println("Running on Android, using cookie location:", dir)
 	}
 
 	e = os.MkdirAll(dir, 0755)
 	if e != nil {
 		panic(e)
 	}
-	log.Println("Cookie jar directory:", dir)
 	cookiesFile := filepath.Join(dir, ".cookies")
 	jar = cookiejar.NewPersistentJar(
 		cookiejar.WithFilePath(cookiesFile),

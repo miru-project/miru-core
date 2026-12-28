@@ -113,7 +113,6 @@ func TestTMDBLoginAndLogout(t *testing.T) {
 		assert.Empty(t, grpcSession(t))
 	}
 
-	assert.Contains(t, logs.String(), "/authentication/token/new")
 	for _, secret := range []string{"good", jwt, "=tok", "sess\""} {
 		assert.NotContains(t, logs.String(), secret)
 	}

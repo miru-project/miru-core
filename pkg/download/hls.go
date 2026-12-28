@@ -73,7 +73,6 @@ func downloadHls(filePath string, url string, headers map[string]string, title s
 	}
 
 	// Decode the m3u8 file
-	log.Println("Decode m3u8 file:", url)
 	pl, li, e := decodePlaylist(res, url)
 	if e != nil {
 		return MultipleLinkJson{}, e
@@ -458,7 +457,6 @@ func downloadSegment(param *HlsTaskParam, ctx context.Context) {
 
 			p.Progrss++
 			p.SyncDB()
-			log.Println("Downloaded segment:", seg[i].URI, "to", fileName)
 		}
 		names, missing = scanSegments(dir, len(seg))
 	}

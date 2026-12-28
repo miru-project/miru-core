@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/miru-project/miru-core/pkg/db"
-	"github.com/miru-project/miru-core/pkg/logger"
 	"github.com/valyala/fasthttp"
 	"github.com/valyala/fasthttp/fasthttpproxy"
 	"golang.org/x/net/http/httpproxy"
@@ -90,7 +89,6 @@ func proxyEnabled() bool {
 func PrepareProxy(option *RequestOptions, targetURL string) (*fasthttp.Client, error) {
 	proxy := getProxyURL(option)
 	if proxy == "" || !proxyEnabled() {
-		logger.Println("request to:", targetURL)
 		return defaultClient, nil
 	}
 
@@ -101,7 +99,6 @@ func PrepareProxy(option *RequestOptions, targetURL string) (*fasthttp.Client, e
 		proxyMutex.Lock()
 		proxyLastAccess[proxy] = time.Now()
 		proxyMutex.Unlock()
-		logger.Println("[Proxy] request to:", targetURL)
 		return client, nil
 	}
 
@@ -168,7 +165,6 @@ func PrepareProxy(option *RequestOptions, targetURL string) (*fasthttp.Client, e
 	proxyLastAccess[proxy] = time.Now()
 	proxyMutex.Unlock()
 
-	logger.Println("[Proxy] request to:", targetURL)
 	return client, nil
 }
 

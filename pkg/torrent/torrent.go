@@ -241,7 +241,6 @@ func GetTorrentData(c *fasthttp.RequestCtx) {
 	}
 	files := t.Files()
 	unescape, err := url.PathUnescape(filePath)
-	logger.Println(unescape)
 	if err != nil {
 		logger.Println(err.Error())
 	}
@@ -264,7 +263,6 @@ func GetTorrentData(c *fasthttp.RequestCtx) {
 func serverTorrentData(c *fasthttp.RequestCtx, fileExtension string, reader torrent.Reader, fileSize int64) {
 	// 获取文件后缀
 	mime, ok := isMedia(fileExtension)
-	logger.Println(mime, fileExtension)
 	if !ok {
 		c.Response.Header.Set("Content-Type", "application/octet-stream")
 		c.SetBodyStream(reader, int(fileSize))
@@ -287,8 +285,6 @@ func serverTorrentData(c *fasthttp.RequestCtx, fileExtension string, reader torr
 		c.Response.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, fileSize))
 		c.Response.Header.Set("Accept-Ranges", "bytes")
 		c.Response.Header.Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-
-		logger.Printf("bytes %d-%d/%d", start, end, fileSize)
 
 		_, err := reader.Seek(start, 0)
 		if err != nil {

@@ -48,17 +48,12 @@ func PanicF(format string, a ...any) {
 }
 
 func PrintStack(err error) {
-	debug.PrintStack()
-	stackTrace := string(debug.Stack())
-	logger.Println("Stack trace:", stackTrace)
+	logger.Printf("Error: %v\n%s", err, debug.Stack())
 	panic(err)
 }
 func HandleError[T any](out T, err error) T {
 	if err != nil {
-		debug.PrintStack()
-		stackTrace := string(debug.Stack())
-		logger.Println("Stack trace:", stackTrace)
-		logger.Println("Error: ", err)
+		logger.Printf("Error: %v\n%s", err, debug.Stack())
 		return out
 	}
 	return out

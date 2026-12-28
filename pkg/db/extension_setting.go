@@ -46,8 +46,6 @@ func GetSettingsByPackage(pkg string) ([]*ent.ExtensionSetting, error) {
 }
 
 func RegisterSetting(setting map[string]any, pkg string) error {
-	log.Printf("[RegisterSetting] pkg: %s, setting: %+v", pkg, setting)
-
 	key := safeString(setting["key"])
 	title := safeString(setting["title"])
 	if pkg == "" || key == nil || title == nil {

@@ -563,11 +563,10 @@ const defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 func dnsResolve() {
 	addrs, err := net.LookupHost("www.google.com")
 	if len(addrs) != 0 && err == nil {
-		logger.Println("Check dns OK", addrs, err)
 		return
 	}
 
-	logger.Println("Check dns failed", addrs, err)
+	logger.Println("DNS lookup failed, using 1.1.1.1:", err)
 	fn := func(ctx context.Context, network, address string) (net.Conn, error) {
 		d := net.Dialer{}
 		return d.DialContext(ctx, "udp", "1.1.1.1:53")
