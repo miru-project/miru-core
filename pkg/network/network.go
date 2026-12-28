@@ -378,7 +378,10 @@ func prepareRequest(req *fasthttp.Request, reqUrl string, option *RequestOptions
 		req.SetBody(option.RequestBodyRaw)
 	}
 
-	u, _ := url.Parse(reqUrl)
+	u, err := url.Parse(reqUrl)
+	if err != nil {
+		return nil, err
+	}
 
 	// Add Cookie from cookiejar
 	for _, value := range jar.Cookies(u) {
@@ -424,11 +427,12 @@ func request(reqUrl string, option *RequestOptions, readPreference func(*fasthtt
 	req := fasthttp.AcquireRequest()
 	res := fasthttp.AcquireResponse()
 	defer fasthttp.ReleaseRequest(req)
+	// body aliases the pooled buffer: release only after it was copied
+	defer fasthttp.ReleaseResponse(res)
 
 	client, err := prepareRequest(req, reqUrl, option)
 	if err != nil {
-		fasthttp.ReleaseResponse(res)
-		return Response[string]{Res: res}, err
+		return Response[string]{}, err
 	}
 
 	if option.Timeout > 0 {
@@ -438,15 +442,13 @@ func request(reqUrl string, option *RequestOptions, readPreference func(*fasthtt
 	}
 
 	if err != nil {
-		fasthttp.ReleaseResponse(res)
-		return Response[string]{Res: res}, err
+		return Response[string]{}, err
 	}
 
 	// Read the response body
 	body, err := readPreference(res)
 	if err != nil {
-		fasthttp.ReleaseResponse(res)
-		return Response[string]{Res: res}, err
+		return Response[string]{}, err
 	}
 
 	u, _ := url.Parse(reqUrl)
@@ -458,11 +460,7 @@ func request(reqUrl string, option *RequestOptions, readPreference func(*fasthtt
 		headers[string(key)] = string(value)
 	})
 
-	fasthttp.ReleaseResponse(res)
-	res = nil
-
 	return Response[string]{
-		Res:        nil,
 		Body:       string(body),
 		StatusCode: statusCode,
 		Headers:    headers,
@@ -471,7 +469,7 @@ func request(reqUrl string, option *RequestOptions, readPreference func(*fasthtt
 
 func checkRequestMethod(method string) string {
 	switch strings.ToUpper(method) {
-	case "GET", "POST", "PUT", "DELETE", "PATCH":
+	case "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS":
 		return strings.ToUpper(method)
 	default:
 		return "GET"
