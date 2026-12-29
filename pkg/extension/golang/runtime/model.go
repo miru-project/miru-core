@@ -319,6 +319,12 @@ type ExtensionBangumiWatchMirror struct {
 	Subtitles  []ExtensionBangumiWatchMirrorSubtitle `json:"subtitles,omitempty"`
 	Headers    map[string]string                     `json:"headers,omitempty"`
 	AudioTrack string                                `json:"audioTrack,omitempty"`
+	// Playlists optionally supplies the text of HLS playlists, keyed by their
+	// absolute URL, for sites that serve them in a form no player can read.
+	// The extension decodes them; the backend serves the text whenever the
+	// player asks for that URL (the main URL or a variant/audio playlist) and
+	// fetches everything else (keys, segments) as usual.
+	Playlists map[string]string `json:"-"`
 	// TLSConfig optionally configures browser-impersonating (tls-client)
 	// proxying for this mirror. When non-nil, the backend rewrites every URL
 	// in this mirror (main URL + subtitle URLs) into a host-relative proxy

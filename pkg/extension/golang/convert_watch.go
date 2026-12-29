@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	"github.com/miru-project/miru-core/pkg/extension"
+	"github.com/miru-project/miru-core/pkg/network"
 	"github.com/miru-project/miru-core/proto/generate/proto"
 )
 
@@ -218,6 +219,7 @@ func toBangumiWatch(pkg string, v any) *proto.ExtensionBangumiWatch {
 		Headers:    mapStrField(rv, "Headers"),
 		AudioTrack: optionalStrField(rv, "AudioTrack"),
 	}
+	network.StorePlaylists(mapStrField(rv, "Playlists"))
 	// Apply TLSConfig-based proxying: when the extension provides a TLSConfig,
 	// the backend wraps all URLs (main + subtitles) into proxy URLs so the
 	// client/player never sees raw upstream URLs.

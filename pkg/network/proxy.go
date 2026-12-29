@@ -226,6 +226,14 @@ func Proxy(ctx *fasthttp.RequestCtx) {
 	// browser cannot set on a cross-origin fetch).
 	extraHeaders := decodeProxyHeaders(string(ctx.QueryArgs().Peek(proxyHeadersParam)))
 
+	// A playlist the extension already supplied is served as is.
+	if text, ok := storedPlaylist(targetURL); ok {
+		origin := string(ctx.URI().Scheme()) + "://" + string(ctx.Host())
+		ctx.SetContentType("application/vnd.apple.mpegurl")
+		ctx.SetBodyString(rewriteM3U8(text, targetURL, origin, extraHeaders, string(ctx.QueryArgs().Peek(proxyProfileParam))))
+		return
+	}
+
 	// When requested, route the upstream fetch through the browser-impersonating
 	// tls-client (required for TLS-fingerprinting CDNs) and rewrite HLS manifests
 	// so segments stay proxied.
