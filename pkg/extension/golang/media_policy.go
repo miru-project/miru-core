@@ -42,8 +42,8 @@ func extractTLSProfile(v any) string {
 }
 
 // proxyMirrorURL converts a raw mirror URL into a host-relative proxy URL
-// using the runtime's ProxyURL helper. Headers are forwarded only for the
-// main media URL; subtitle URLs are proxied without extra headers.
+// using the runtime's ProxyURL helper. The mirror's headers apply to
+// the main media URL and to its subtitles: CDNs check the Referer/Origin of both.
 func proxyMirrorURL(target string, headers map[string]string, tlsProfile string) string {
 	return runtime.ProxyURL(target, headers, tlsProfile)
 }

@@ -197,6 +197,7 @@ func Mirror(pkg, url string) (*runtime.ExtensionBangumiWatchMirror, error) {
 		Subtitles: []runtime.ExtensionBangumiWatchMirrorSubtitle{
 			{Language: ptr("en"), Title: "English", URL: "https://cdn.example.com/sub/en.vtt"},
 		},
+		Headers:   map[string]string{"Referer": "https://site.example/"},
 		TLSConfig: &runtime.TLSConfig{Profile: "chrome_133"},
 	}, nil
 }`,
@@ -220,6 +221,8 @@ func Mirror(pkg, url string) (*runtime.ExtensionBangumiWatchMirror, error) {
 					"subtitle URL must be proxied when TLSConfig is set")
 				assert.Contains(t, w.Subtitles[0].Url, "/proxy/",
 					"proxied subtitle URL must contain /proxy/ path")
+				assert.Contains(t, w.Subtitles[0].Url, "__mh=",
+					"proxied subtitle URL must carry the mirror headers")
 			},
 		},
 		// ---- manga ---------------------------------------------------------

@@ -224,7 +224,7 @@ func toBangumiWatch(pkg string, v any) *proto.ExtensionBangumiWatch {
 	if profile := extractTLSProfile(anyField(rv, "TLSConfig")); profile != "" {
 		w.Url = proxyMirrorURL(w.Url, w.Headers, profile)
 		for _, sub := range w.Subtitles {
-			sub.Url = proxyMirrorURL(sub.Url, nil, profile)
+			sub.Url = proxyMirrorURL(sub.Url, w.Headers, profile)
 		}
 	}
 	resolveTorrentForWatch(pkg, w.Url, w.Type, w)
