@@ -90,6 +90,27 @@ func (a *AppSetting) Delete(key string) error {
 	return nil
 }
 
+// defaultRepoKey marks that the default repository was offered once.
+const defaultRepoKey = "default_repo_initialized"
+
+// initDefaultRepository adds the default repository on the first run only, so
+// that it stays away once the user deletes it.
+func initDefaultRepository() error {
+	if _, e := appSettings.load(defaultRepoKey); e == nil {
+		return nil
+	}
+	repos, e := GetAllRepositories()
+	if e != nil {
+		return e
+	}
+	if len(repos) == 0 {
+		if e := SetDefaultRepository(); e != nil {
+			return e
+		}
+	}
+	return appSettings.save(defaultRepoKey, "true")
+}
+
 func SetDefaultRepository() error {
 	return SetRepository("Miru AlphaExtension", "https://raw.githubusercontent.com/appdevelpo/repo/master/index.json")
 }
@@ -132,13 +153,7 @@ func GetAllRepositories() ([]*ent.ExtensionRepoSetting, error) {
 func Initialize() {
 	appSettings.init()
 
-	// Init official Miru extension
-	if _, e := ext.EntClient().ExtensionRepoSetting.Query().First(context.Background()); e != nil {
-		log.Println("No extension repositories found, initializing...")
-
-		e := SetDefaultRepository()
-		if e != nil {
-			log.Println("Failed to set default extension repository:", e)
-		}
+	if e := initDefaultRepository(); e != nil {
+		log.Println("Failed to set default extension repository:", e)
 	}
 }

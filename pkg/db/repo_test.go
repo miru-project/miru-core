@@ -62,3 +62,64 @@ func TestSetRepository_UpsertsByLink(t *testing.T) {
 		t.Fatalf("repos = %v, want one entry named New", repos)
 	}
 }
+
+// restart runs the startup code with an empty setting cache, like a new process.
+func restart() {
+	appSettings = AppSetting{}
+	Initialize()
+}
+
+func repoCount(t *testing.T) int {
+	t.Helper()
+	repos, err := GetAllRepositories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(repos)
+}
+
+// The default repository is added on the first run and must not come back
+// after the user deleted it.
+func TestDefaultRepository_StaysDeleted(t *testing.T) {
+	setRepoTestClient(t, "default-stays-deleted")
+	t.Cleanup(func() { appSettings = AppSetting{} })
+
+	restart()
+	repos, err := GetAllRepositories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) != 1 {
+		t.Fatalf("first run: repos = %v, want the default one", repos)
+	}
+	if err := RemoveExtensionRepo(repos[0].Link); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if n := repoCount(t); n != 0 {
+		t.Fatalf("after deletion and restart: %d repos, want none", n)
+	}
+}
+
+// An installation from before the marker existed keeps its own repositories,
+// and deleting the last of them is final as well.
+func TestDefaultRepository_ExistingInstall(t *testing.T) {
+	setRepoTestClient(t, "default-existing-install")
+	t.Cleanup(func() { appSettings = AppSetting{} })
+
+	const link = "https://example.com/index.json"
+	if err := SetRepository("Mine", link); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if n := repoCount(t); n != 1 {
+		t.Fatalf("%d repos, want only the user's own", n)
+	}
+	if err := RemoveExtensionRepo(link); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if n := repoCount(t); n != 0 {
+		t.Fatalf("after deletion and restart: %d repos, want none", n)
+	}
+}

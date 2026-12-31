@@ -58,16 +58,7 @@ func (b FlexBool) MarshalJSON() ([]byte, error) {
 var fetchedExtensionRepo map[string][]GithubExtension
 
 func LoadExtensionRepo() ([]*ent.ExtensionRepoSetting, error) {
-	repo, e := db.GetAllRepositories()
-	if e != nil {
-		return nil, e
-	}
-	if len(repo) == 0 {
-		// Create a default repository if none exists
-		db.SetDefaultRepository()
-		repo, _ = db.GetAllRepositories()
-	}
-	return repo, nil
+	return db.GetAllRepositories()
 }
 
 // NormalizeRepoURL maps a GitHub page URL onto the raw file it serves, so a
