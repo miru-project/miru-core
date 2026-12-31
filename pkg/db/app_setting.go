@@ -91,7 +91,7 @@ func (a *AppSetting) Delete(key string) error {
 }
 
 func SetDefaultRepository() error {
-	return SetRepository("Miru AlphaExtension", "https://raw.githubusercontent.com/appdevelpo/repo/refs/heads/miru_alpha/index.json")
+	return SetRepository("Miru AlphaExtension", "https://raw.githubusercontent.com/appdevelpo/repo/master/index.json")
 }
 
 func SetRepository(name string, url string) error {
