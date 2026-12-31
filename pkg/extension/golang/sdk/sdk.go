@@ -212,3 +212,16 @@ var GetCookies = runtime.GetCookies
 // SetCookies stores the given cookies for a URL, mirroring the JavaScript
 // setCookies().
 var SetCookies = runtime.SetCookies
+
+// Byte helpers run as compiled code. Loops written in an extension are
+// interpreted, so use these for large buffers (images, segments).
+var (
+	// MapBytes replaces every byte b with table[b]; fits any operation that
+	// depends on the byte alone.
+	MapBytes = runtime.MapBytes
+	// KeyBytes computes data[i] op key[i%len(key)], modulo 256. op: xor, add,
+	// sub, mul, and, or, rotl, rotr.
+	KeyBytes = runtime.KeyBytes
+	// ReverseBytes returns data in reverse order.
+	ReverseBytes = runtime.ReverseBytes
+)

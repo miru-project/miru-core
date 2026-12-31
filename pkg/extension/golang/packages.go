@@ -3756,7 +3756,7 @@ func init() {
 		Declarations: decs,
 	}
 	// "github.com/klauspost/compress/zstd"
-	decs = make(native.Declarations, 69)
+	decs = make(native.Declarations, 71)
 	decs["BuildDict"] = zstd.BuildDict
 	decs["BuildDictOptions"] = reflect.TypeFor[zstd.BuildDictOptions]()
 	decs["DOption"] = reflect.TypeFor[zstd.DOption]()
@@ -3799,10 +3799,12 @@ func init() {
 	decs["SpeedBetterCompression"] = zstd.SpeedBetterCompression
 	decs["SpeedDefault"] = zstd.SpeedDefault
 	decs["SpeedFastest"] = zstd.SpeedFastest
+	decs["SpeedUltraCompression"] = zstd.SpeedUltraCompression
 	decs["WithAllLitEntropyCompression"] = zstd.WithAllLitEntropyCompression
 	decs["WithConcurrentBlocks"] = zstd.WithConcurrentBlocks
 	decs["WithDecodeAllCapLimit"] = zstd.WithDecodeAllCapLimit
 	decs["WithDecodeBuffersBelow"] = zstd.WithDecodeBuffersBelow
+	decs["WithDecodeFramesConcurrently"] = zstd.WithDecodeFramesConcurrently
 	decs["WithDecoderConcurrency"] = zstd.WithDecoderConcurrency
 	decs["WithDecoderDictDelete"] = zstd.WithDecoderDictDelete
 	decs["WithDecoderDictRaw"] = zstd.WithDecoderDictRaw
@@ -3831,9 +3833,10 @@ func init() {
 		Declarations: decs,
 	}
 	// "github.com/miru-project/miru-core/pkg/extension/golang/runtime"
-	decs = make(native.Declarations, 57)
+	decs = make(native.Declarations, 64)
 	decs["BangumiWatchType"] = reflect.TypeFor[runtime_2.BangumiWatchType]()
 	decs["DeleteCache"] = runtime_2.DeleteCache
+	decs["EndTrace"] = runtime_2.EndTrace
 	decs["ExtensionAllMirror"] = reflect.TypeFor[runtime_2.ExtensionAllMirror]()
 	decs["ExtensionBangumiWatchMirror"] = reflect.TypeFor[runtime_2.ExtensionBangumiWatchMirror]()
 	decs["ExtensionBangumiWatchMirrorSubtitle"] = reflect.TypeFor[runtime_2.ExtensionBangumiWatchMirrorSubtitle]()
@@ -3860,8 +3863,10 @@ func init() {
 	decs["GetSetting"] = runtime_2.GetSetting
 	decs["HLS"] = runtime_2.HLS
 	decs["HasSelection"] = runtime_2.HasSelection
+	decs["KeyBytes"] = runtime_2.KeyBytes
 	decs["MP4"] = runtime_2.MP4
 	decs["Magnet"] = runtime_2.Magnet
+	decs["MapBytes"] = runtime_2.MapBytes
 	decs["MiruStateGet"] = runtime_2.MiruStateGet
 	decs["MiruStatePut"] = runtime_2.MiruStatePut
 	decs["MiruTrace"] = runtime_2.MiruTrace
@@ -3877,6 +3882,7 @@ func init() {
 	decs["RangeBuilder"] = reflect.TypeFor[runtime_2.RangeBuilder]()
 	decs["RangeFilter"] = reflect.TypeFor[runtime_2.RangeFilter]()
 	decs["RegisterSetting"] = runtime_2.RegisterSetting
+	decs["ReverseBytes"] = runtime_2.ReverseBytes
 	decs["SelectFilter"] = reflect.TypeFor[runtime_2.SelectFilter]()
 	decs["SelectFilterBuilder"] = reflect.TypeFor[runtime_2.SelectFilterBuilder]()
 	decs["SelectionsOf"] = runtime_2.SelectionsOf
@@ -3885,17 +3891,19 @@ func init() {
 	decs["SettingInput"] = runtime_2.SettingInput
 	decs["SettingRadio"] = runtime_2.SettingRadio
 	decs["SettingToggle"] = runtime_2.SettingToggle
+	decs["StartTrace"] = runtime_2.StartTrace
 	decs["TLSConfig"] = reflect.TypeFor[runtime_2.TLSConfig]()
 	decs["TextBuilder"] = reflect.TypeFor[runtime_2.TextBuilder]()
 	decs["TextFilter"] = reflect.TypeFor[runtime_2.TextFilter]()
 	decs["Torrent"] = runtime_2.Torrent
+	decs["TraceOf"] = runtime_2.TraceOf
 	decs["WebviewResponse"] = reflect.TypeFor[runtime_2.WebviewResponse]()
 	packages["github.com/miru-project/miru-core/pkg/extension/golang/runtime"] = native.Package{
 		Name:         "runtime",
 		Declarations: decs,
 	}
 	// "github.com/miru-project/miru-core/pkg/extension/golang/sdk"
-	decs = make(native.Declarations, 50)
+	decs = make(native.Declarations, 53)
 	decs["BangumiWatchType"] = reflect.TypeFor[sdk.BangumiWatchType]()
 	decs["ExtensionAllMirror"] = reflect.TypeFor[sdk.ExtensionAllMirror]()
 	decs["ExtensionBangumiWatchMirror"] = reflect.TypeFor[sdk.ExtensionBangumiWatchMirror]()
@@ -3922,8 +3930,10 @@ func init() {
 	decs["GetSetting"] = &sdk.GetSetting
 	decs["HLS"] = &sdk.HLS
 	decs["HasSelection"] = &sdk.HasSelection
+	decs["KeyBytes"] = &sdk.KeyBytes
 	decs["MP4"] = &sdk.MP4
 	decs["Magnet"] = &sdk.Magnet
+	decs["MapBytes"] = &sdk.MapBytes
 	decs["MultiSelectBuilder"] = reflect.TypeFor[sdk.MultiSelectBuilder]()
 	decs["MultiSelectFilter"] = reflect.TypeFor[sdk.MultiSelectFilter]()
 	decs["NewFilterSelection"] = &sdk.NewFilterSelection
@@ -3935,6 +3945,7 @@ func init() {
 	decs["RangeBuilder"] = reflect.TypeFor[sdk.RangeBuilder]()
 	decs["RangeFilter"] = reflect.TypeFor[sdk.RangeFilter]()
 	decs["RegisterSetting"] = &sdk.RegisterSetting
+	decs["ReverseBytes"] = &sdk.ReverseBytes
 	decs["SelectFilter"] = reflect.TypeFor[sdk.SelectFilter]()
 	decs["SelectFilterBuilder"] = reflect.TypeFor[sdk.SelectFilterBuilder]()
 	decs["SelectionsOf"] = &sdk.SelectionsOf
