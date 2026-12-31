@@ -150,6 +150,12 @@ func GetAllRepositories() ([]*ent.ExtensionRepoSetting, error) {
 	return ext.EntClient().ExtensionRepoSetting.Query().All(context.Background())
 }
 
+// ReloadAppSettings drops the cache after a restore wrote the table directly.
+func ReloadAppSettings() {
+	appSettings.setting.Clear()
+	appSettings.init()
+}
+
 func Initialize() {
 	appSettings.init()
 

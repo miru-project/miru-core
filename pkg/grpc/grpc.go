@@ -32,6 +32,7 @@ type MiruCoreServer struct {
 	proto.UnimplementedDbServiceServer
 	proto.UnimplementedNetworkServiceServer
 	proto.UnimplementedEventServiceServer
+	proto.UnimplementedBackupServiceServer
 }
 
 var (
@@ -136,6 +137,7 @@ func StartServer() {
 	proto.RegisterDbServiceServer(s, srv)
 	proto.RegisterNetworkServiceServer(s, srv)
 	proto.RegisterEventServiceServer(s, srv)
+	proto.RegisterBackupServiceServer(s, srv)
 	reflection.Register(s)
 
 	// Initialize callbacks for real-time events

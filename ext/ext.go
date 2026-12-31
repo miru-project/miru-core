@@ -91,7 +91,8 @@ func EntClient() *ent.Client {
 		// forward-slash path keeps the authority empty on every platform
 		// (file:/abs/path on POSIX, file:C:/path on Windows).
 		dsn = filepath.ToSlash(dsn)
-		drv, err := entsql.Open("sqlite3", fmt.Sprintf("file:%s?cache=shared&_fk=1&_pragma=foreign_keys(1)", dsn))
+		// busy_timeout: a backup or restore locks the file for a moment.
+		drv, err := entsql.Open("sqlite3", fmt.Sprintf("file:%s?cache=shared&_fk=1&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)", dsn))
 		if err != nil {
 			errorhandle.PanicF("failed opening connection to database: %s", err)
 			return nil

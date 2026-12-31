@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package miru;
+
+option go_package = "github.com/miru-project/miru-core/proto";
+
+message BackupInfo {
+  int64 created_at = 1; // unix seconds
+  int32 favorites = 2;
+  int32 groups = 3;
+  int32 history = 4;
+  int32 trackers = 5;
+  int32 repos = 6;
+  int32 settings = 7; // app + extension settings
+  bool has_logins = 8;
+  repeated string packages = 9; // sources its titles come from
+}
+
+message CreateBackupRequest {
+  repeated string setting_keys = 1; // app settings to include, others are left out
+  bool include_logins = 2;          // text settings of extensions
+}
+message CreateBackupResponse {
+  string path = 1; // the caller moves it where the user wants it
+  BackupInfo info = 2;
+}
+
+// An empty path is the copy made before the last restore.
+message InspectBackupRequest { string path = 1; }
+message InspectBackupResponse { BackupInfo info = 1; }
+
+message RestoreBackupRequest {
+  string path = 1; // empty: undo the last restore
+  bool replace = 2;
+  bool library = 3; // favorites, groups, tracking
+  bool history = 4;
+  bool sources = 5; // repositories, extension settings
+  bool settings = 6;
+  repeated string setting_keys = 7; // app settings that may be written
+}
+message RestoreBackupResponse {}
+
+service BackupService {
+  rpc CreateBackup(CreateBackupRequest) returns (CreateBackupResponse);
+  rpc InspectBackup(InspectBackupRequest) returns (InspectBackupResponse);
+  rpc RestoreBackup(RestoreBackupRequest) returns (RestoreBackupResponse);
+}
