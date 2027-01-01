@@ -1,6 +1,10 @@
 package grpc
 
 import (
+	neturl "net/url"
+	"path"
+	"strings"
+
 	"github.com/miru-project/miru-core/pkg/network"
 	"github.com/miru-project/miru-core/pkg/torrent"
 	"github.com/miru-project/miru-core/proto/generate/proto"
@@ -25,6 +29,14 @@ const miruTLSProfileHeader = "Miru-TLS-Profile"
 // tls-client-aware parse path.
 func proxyWatchURL(url string, headers map[string]string) string {
 	if url == "" || network.IsProxyURL(url) || torrent.IsTorrentLink(url) {
+		return url
+	}
+	// Only web addresses can be fetched. The links inside a DASH manifest are
+	// relative to it and not rewritten: an external player needs its own
+	// address, the app's player cannot open DASH.
+	u, err := neturl.Parse(url)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		strings.EqualFold(path.Ext(u.Path), ".mpd") {
 		return url
 	}
 	tlsProfile := ""
@@ -93,4 +105,11 @@ func proxyMirrorResponse(resp *proto.MirrorResponse) {
 	case *proto.MirrorResponse_All:
 		proxyAllWatch(d.All)
 	}
+}
+
+// proxyWatchResponse does the same for a V1 watch, which has the stream itself
+// and no mirrors. Pages are left alone: the reader sends them through the proxy.
+func proxyWatchResponse(resp *proto.WatchResponse) {
+	proxyBangumiWatch(resp.GetBangumi())
+	proxyBangumiWatch(resp.GetAll().GetBangumi())
 }

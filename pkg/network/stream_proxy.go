@@ -1,10 +1,15 @@
 package network
 
 import (
+	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/miru-project/miru-core/config"
@@ -32,6 +37,10 @@ const (
 	// proxyProfileParam names the tls-client fingerprint profile (e.g.
 	// "chrome_120"). Empty falls back to the tls-client default.
 	proxyProfileParam = "__tlsp"
+	// proxyVariantParam reduces a master playlist to one variant and its audio:
+	// players read every variant a master lists. It names the variant by
+	// base64url(absolute URL); any other value takes the first.
+	proxyVariantParam = "__v"
 )
 
 // encodeProxyHeaders serialises headers to base64url(json). Returns "" for an
@@ -116,55 +125,199 @@ func BuildProxyPath(target string, headers map[string]string, tlsProfile string)
 	return "/proxy/" + name + "?" + v.Encode()
 }
 
-// proxyViaTLS fetches targetURL through the tls-client (browser impersonation),
-// applying extraHeaders, and writes the response back to ctx. When the response
-// is an HLS manifest its child URIs are rewritten to go through this proxy too,
-// so segments/keys inherit the same headers and tls fingerprint (otherwise the
-// player would fetch them cross-origin and get 403).
-func proxyViaTLS(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[string]string, profile string) {
+// proxyErrorHeader marks an answer that is the proxy's own: the server itself
+// could not be reached.
+const proxyErrorHeader = "Miru-Proxy-Error"
+
+// Headers that belong to one connection, not to the request or response.
+var hopHeaders = map[string]bool{
+	"Connection": true, "Keep-Alive": true, "Proxy-Connection": true,
+	"Proxy-Authenticate": true, "Proxy-Authorization": true, "Te": true,
+	"Trailer": true, "Transfer-Encoding": true, "Upgrade": true,
+}
+
+// proxyStream answers a GET or HEAD with what targetURL sends, passed on as it
+// arrives. Redirects are followed here, so the client never leaves the proxy.
+//
+// For a URL made by BuildProxyURL (wrapped) the child URIs of an HLS playlist
+// are rewritten to go through this proxy too, with the same headers and TLS
+// fingerprint.
+func proxyStream(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[string]string, wrapped bool) {
+	useTLS := string(ctx.QueryArgs().Peek(proxyTLSParam)) == "1"
+	profile := string(ctx.QueryArgs().Peek(proxyProfileParam))
+
 	headers := map[string]string{}
-	// Forward Range so the player can seek within segments.
-	if r := string(ctx.Request.Header.Peek("Range")); r != "" {
-		headers["Range"] = r
+	if useTLS {
+		// the other headers would contradict the browser it poses as
+		if r := string(ctx.Request.Header.Peek("Range")); r != "" {
+			headers["Range"] = r
+		}
+	} else {
+		for key, value := range ctx.Request.Header.All() {
+			name := http.CanonicalHeaderKey(string(key))
+			if name != "Host" && !hopHeaders[name] {
+				headers[name] = string(value)
+			}
+		}
+		// Byte positions must be those of the file. Setting it also keeps
+		// net/http from decoding on its own.
+		if wrapped || headers["Accept-Encoding"] == "" {
+			headers["Accept-Encoding"] = "identity"
+		}
+		addAnilistToken(targetURL, headers)
 	}
 	for k, v := range extraHeaders {
-		headers[k] = v
+		headers[http.CanonicalHeaderKey(k)] = v
 	}
 
-	opt := &RequestOptions{
-		Method:    string(ctx.Method()),
-		Headers:   headers,
-		TLSConfig: &TLSConfig{Profile: profile},
-	}
-	resp, err := FetchString(targetURL, opt, ReadAll)
+	res, err := openStream(context.Background(), string(ctx.Method()), targetURL, headers, useTLS, profile)
 	if err != nil {
 		ctx.Error(err.Error(), fasthttp.StatusBadGateway)
+		ctx.Response.Header.Set(proxyErrorHeader, "1")
 		return
 	}
 
-	body := resp.Body
-	contentType := resp.Headers["Content-Type"]
-	if isM3U8(contentType, body) {
-		origin := string(ctx.URI().Scheme()) + "://" + string(ctx.Host())
-		body = rewriteM3U8(body, targetURL, origin, extraHeaders, profile)
-		if contentType == "" {
-			contentType = "application/vnd.apple.mpegurl"
+	ctx.SetStatusCode(res.StatusCode)
+	for name, values := range res.Header {
+		if name == "Content-Length" || hopHeaders[name] {
+			continue
 		}
+		for _, v := range values {
+			ctx.Response.Header.Add(name, v)
+		}
+	}
+	if ctx.IsHead() {
+		res.Body.Close()
+		ctx.Response.SkipBody = true
+		if res.ContentLength >= 0 {
+			ctx.Response.Header.SetContentLength(int(res.ContentLength))
+		}
+		return
 	}
 
-	ctx.SetStatusCode(resp.StatusCode)
-	if contentType != "" {
-		ctx.SetContentType(contentType)
+	if wrapped && res.StatusCode < 300 {
+		if res.Request != nil && res.Request.URL != nil {
+			targetURL = res.Request.URL.String()
+		}
+		body := bufio.NewReader(res.Body)
+		if isPlaylistStream(targetURL, res.Header, body) {
+			defer res.Body.Close()
+			res.Body = io.NopCloser(body)
+			text, err := readDecompressed(res)
+			if err != nil {
+				ctx.Error(err.Error(), fasthttp.StatusBadGateway)
+				ctx.Response.Header.Set(proxyErrorHeader, "1")
+				return
+			}
+			if isM3U8("", string(text)) {
+				origin := string(ctx.URI().Scheme()) + "://" + string(ctx.Host())
+				text = []byte(rewriteM3U8(chosenVariant(ctx, string(text), targetURL), targetURL, origin, extraHeaders, useTLS, profile))
+				ctx.SetContentType("application/vnd.apple.mpegurl")
+			}
+			// another text than the server's: its size and ranges are void
+			ctx.SetStatusCode(fasthttp.StatusOK)
+			for _, name := range []string{"Content-Encoding", "Content-Range", "Accept-Ranges", "Etag", "Content-Md5"} {
+				ctx.Response.Header.Del(name)
+			}
+			ctx.SetBody(text)
+			return
+		}
+		res.Body = &peekedBody{Reader: body, Closer: res.Body}
 	}
-	// Note: Content-Length/Content-Encoding are intentionally NOT propagated --
-	// FetchString already decompressed the body, so fasthttp must recompute the
-	// length from the (possibly rewritten) body we set below.
-	for _, h := range []string{"Content-Range", "Accept-Ranges", "Cache-Control"} {
-		if v := resp.Headers[h]; v != "" {
-			ctx.Response.Header.Set(h, v)
+	// closed by fasthttp, also when the client goes away
+	ctx.SetBodyStream(res.Body, int(res.ContentLength))
+}
+
+// peekedBody reads on where the look at the first bytes stopped.
+type peekedBody struct {
+	io.Reader
+	io.Closer
+}
+
+// isPlaylistStream looks at the first bytes: servers also send playlists as
+// text/plain or octet-stream. A compressed one only shows by type or name.
+func isPlaylistStream(targetURL string, header http.Header, body *bufio.Reader) bool {
+	if header.Get("Content-Encoding") != "" {
+		if strings.Contains(strings.ToLower(header.Get("Content-Type")), "mpegurl") {
+			return true
+		}
+		u, err := url.Parse(targetURL)
+		return err == nil && strings.EqualFold(path.Ext(u.Path), ".m3u8")
+	}
+	head, _ := body.Peek(64)
+	return isM3U8("", string(head))
+}
+
+var (
+	audioGroupAttr = regexp.MustCompile(`[:,]AUDIO="([^"]*)"`)
+	groupIDAttr    = regexp.MustCompile(`[:,]GROUP-ID="([^"]*)"`)
+)
+
+// chosenVariant applies proxyVariantParam. Without it, and for a media
+// playlist, the text stays as it is.
+func chosenVariant(ctx *fasthttp.RequestCtx, text, baseURL string) string {
+	if !ctx.QueryArgs().Has(proxyVariantParam) {
+		return text
+	}
+	wanted, _ := base64.RawURLEncoding.DecodeString(string(ctx.QueryArgs().Peek(proxyVariantParam)))
+	return singleVariant(text, baseURL, string(wanted))
+}
+
+// singleVariant keeps the variant at the absolute URL wanted, or the first, and
+// one rendition of its audio group, the default one if there is any.
+func singleVariant(text, baseURL, wanted string) string {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return text
+	}
+	var rest, audio []string
+	var info, uri, pending string
+	found := false
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
+			pending = line
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+			if strings.Contains(line, "TYPE=AUDIO") {
+				audio = append(audio, line)
+			}
+		case line == "" || strings.HasPrefix(line, "#EXT-X-I-FRAME-STREAM-INF:"):
+		case line[0] != '#' && pending != "":
+			ref, err := url.Parse(line)
+			match := err == nil && base.ResolveReference(ref).String() == wanted
+			if info == "" || (match && !found) {
+				info, uri = pending, line
+			}
+			found = found || match
+			pending = ""
+		default:
+			rest = append(rest, line)
 		}
 	}
-	ctx.SetBodyString(body)
+	if info == "" {
+		return text
+	}
+	sound := ""
+	if group := audioGroupAttr.FindStringSubmatch(info); group != nil {
+		for _, line := range audio {
+			id := groupIDAttr.FindStringSubmatch(line)
+			if id == nil || id[1] != group[1] {
+				continue
+			}
+			isDefault := strings.Contains(line, "DEFAULT=YES")
+			if sound == "" || isDefault {
+				sound = line
+			}
+			if isDefault {
+				break
+			}
+		}
+	}
+	if sound != "" {
+		rest = append(rest, sound)
+	}
+	return strings.Join(append(rest, info, uri), "\n") + "\n"
 }
 
 // isM3U8 reports whether a response looks like an HLS manifest, by content type
@@ -173,7 +326,7 @@ func isM3U8(contentType, body string) bool {
 	if strings.Contains(strings.ToLower(contentType), "mpegurl") {
 		return true
 	}
-	return strings.HasPrefix(strings.TrimSpace(body), "#EXTM3U")
+	return strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(body, "\ufeff")), "#EXTM3U")
 }
 
 // rewriteM3U8 rewrites every child URI in an HLS manifest (variant playlists,
@@ -182,7 +335,7 @@ func isM3U8(contentType, body string) bool {
 // relative URIs against baseURL. headers/profile are carried onto each child so
 // segments and keys are fetched with the same mirror headers and tls
 // fingerprint as the manifest.
-func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]string, profile string) string {
+func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]string, useTLS bool, profile string) string {
 	base, err := url.Parse(baseURL)
 	if err != nil {
 		return manifest
@@ -193,8 +346,15 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 		if err != nil {
 			return raw
 		}
-		abs := base.ResolveReference(ref).String()
-		return proxyOrigin + BuildProxyPath(abs, headers, profile)
+		abs := base.ResolveReference(ref)
+		if abs.Scheme != "http" && abs.Scheme != "https" {
+			return raw // a key in the text itself (data:) or a DRM id
+		}
+		child := proxyOrigin + BuildProxyPath(abs.String(), headers, profile)
+		if useTLS && profile == "" {
+			child += "&" + proxyTLSParam + "=1"
+		}
+		return child
 	}
 
 	lines := strings.Split(manifest, "\n")
@@ -219,6 +379,7 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 	}
 	return strings.Join(lines, "\n")
 }
+
 // ProxyOrigin returns the scheme+host of the local stream proxy (e.g.
 // "http://127.0.0.1:3000"). It is derived from the app's Core host setting
 // and falls back to localhost on the configured HTTP port, so the URLs stay

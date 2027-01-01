@@ -135,6 +135,7 @@ func (s *MiruCoreServer) Watch(ctx context.Context, req *proto.WatchRequest) (*p
 	}
 
 	sanitizeWatchResponse(watchResp)
+	proxyWatchResponse(watchResp)
 	return watchResp, nil
 }
 

@@ -88,7 +88,8 @@ func proxyEnabled() bool {
 
 func PrepareProxy(option *RequestOptions, targetURL string) (*fasthttp.Client, error) {
 	proxy := getProxyURL(option)
-	if proxy == "" || !proxyEnabled() {
+	// the core's own address means nothing to a proxy elsewhere
+	if proxy == "" || !proxyEnabled() || IsProxyURL(targetURL) {
 		return defaultClient, nil
 	}
 
@@ -230,15 +231,13 @@ func Proxy(ctx *fasthttp.RequestCtx) {
 	if text, ok := storedPlaylist(targetURL); ok {
 		origin := string(ctx.URI().Scheme()) + "://" + string(ctx.Host())
 		ctx.SetContentType("application/vnd.apple.mpegurl")
-		ctx.SetBodyString(rewriteM3U8(text, targetURL, origin, extraHeaders, string(ctx.QueryArgs().Peek(proxyProfileParam))))
+		ctx.SetBodyString(rewriteM3U8(chosenVariant(ctx, text, targetURL), targetURL, origin, extraHeaders,
+			string(ctx.QueryArgs().Peek(proxyTLSParam)) == "1", string(ctx.QueryArgs().Peek(proxyProfileParam))))
 		return
 	}
 
-	// When requested, route the upstream fetch through the browser-impersonating
-	// tls-client (required for TLS-fingerprinting CDNs) and rewrite HLS manifests
-	// so segments stay proxied.
-	if string(ctx.QueryArgs().Peek(proxyTLSParam)) == "1" {
-		proxyViaTLS(ctx, targetURL, extraHeaders, string(ctx.QueryArgs().Peek(proxyProfileParam)))
+	if ctx.IsGet() || ctx.IsHead() {
+		proxyStream(ctx, targetURL, extraHeaders, ctx.QueryArgs().Has(proxyURLParam))
 		return
 	}
 
@@ -250,10 +249,11 @@ func Proxy(ctx *fasthttp.RequestCtx) {
 		req.Header.Set(k, v)
 	}
 
-	// Inject Anilist Token if target is Anilist and no auth header is present
-	if strings.Contains(targetURL, "anilist.co") && string(req.Header.Peek("Authorization")) == "" {
-		if token, err := db.GetAPPSetting("anilist_token"); err == nil && token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+	if string(req.Header.Peek("Authorization")) == "" {
+		auth := map[string]string{}
+		addAnilistToken(targetURL, auth)
+		if v := auth["Authorization"]; v != "" {
+			req.Header.Set("Authorization", v)
 		}
 	}
 
@@ -265,5 +265,15 @@ func Proxy(ctx *fasthttp.RequestCtx) {
 	if err := client.Do(req, res); err != nil {
 		ctx.Error(err.Error(), fasthttp.StatusBadGateway)
 		return
+	}
+}
+
+// addAnilistToken signs a request to AniList that is not signed yet.
+func addAnilistToken(targetURL string, headers map[string]string) {
+	if !strings.Contains(targetURL, "anilist.co") || headers["Authorization"] != "" {
+		return
+	}
+	if token, err := db.GetAPPSetting("anilist_token"); err == nil && token != "" {
+		headers["Authorization"] = "Bearer " + token
 	}
 }
