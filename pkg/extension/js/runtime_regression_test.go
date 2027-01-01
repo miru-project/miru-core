@@ -284,3 +284,17 @@ func TestRequestErrorsReachExtension(t *testing.T) {
 	_, err = latestTitle(t, "uncaught403")
 	require.EqualError(t, err, "HTTP 403 Forbidden: "+srv.URL+"/403")
 }
+
+// An extension that calls itself fails at once, instead of taking all memory
+// until the call times out. Deep but finite calls and the next call are fine.
+func TestEndlessRecursionFailsFast(t *testing.T) {
+	installExt(t, "recursion", extSource("recursion", "2", "", "async function latest(p){ const again = () => 1 + again(); return again() }\nasync function search(){ const deep = (n) => n ? 1 + deep(n - 1) : 0; return [{title: String(deep(3000)), url: 'u'}] }"))
+	start := time.Now()
+	_, err := latestTitle(t, "recursion")
+	require.ErrorContains(t, err, "RangeError: Maximum call stack size exceeded")
+	assert.Less(t, time.Since(start), 20*time.Second)
+	assert.Less(t, len(err.Error()), 500)
+	items, err := Search[proto.ExtensionListItem]("recursion", 1, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "3000", items[0].Title)
+}

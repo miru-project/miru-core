@@ -15,6 +15,10 @@ import (
 // callTimeout bounds one extension call; the extension stays locked meanwhile
 var callTimeout = 3 * time.Minute
 
+// maxCallStack is about a browser's. Without one, an extension that calls
+// itself takes all memory until callTimeout.
+const maxCallStack = 10_000
+
 // captureTimeout bounds the state capture after a call
 const captureTimeout = 10 * time.Second
 
@@ -64,6 +68,7 @@ func (api *ExtApi) run(expr string) (any, error) {
 	loop := eventloop.NewEventLoop(eventloop.WithRegistry(sharedRegistry))
 	done := make(chan callResult, 1)
 	settle := func(value any, err error) {
+		err = named(err)
 		select {
 		case done <- callResult{value, err}:
 		default:
@@ -119,8 +124,21 @@ func (api *ExtApi) run(expr string) (any, error) {
 	}
 }
 
+// named gives goja's stack overflow, which has no message, a browser's.
+func named(err error) error {
+	var overflow *goja.StackOverflowError
+	if !errors.As(err, &overflow) {
+		return err
+	}
+	msg := "RangeError: Maximum call stack size exceeded"
+	// the same call over and over: the first ones say it all
+	calls := strings.Split(strings.Trim(overflow.String(), "\n"), "\n")
+	return errors.New(strings.Join(append([]string{msg}, calls[:min(len(calls), 3)]...), "\n"))
+}
+
 // setupVM: modules, base runtime, extension program, host primitives, state
 func (api *ExtApi) setupVM(vm *goja.Runtime, loop *eventloop.EventLoop) error {
+	vm.SetMaxCallStackSize(maxCallStack)
 	api.addModule(sharedRegistry.Enable(vm), vm, loop)
 
 	base := baseV1
