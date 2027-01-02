@@ -47,12 +47,25 @@ var (
 	proxyClientTimers = make(map[string]*time.Timer)
 	proxyMutex        sync.RWMutex
 	tcpDialer         = &fasthttp.TCPDialer{
-		Concurrency:      4096,
-		DNSCacheDuration: 6 * time.Hour,
+		Concurrency: 4096,
+		Resolver:    dns,
+		// its own cache on top of ours, which alone decides
+		DNSCacheDuration: time.Second,
 	}
 	maxProxyClients = 8
 	proxyLastAccess = make(map[string]time.Time)
 )
+
+// dialCached dials over IPv4, like every plain request.
+func dialCached(addr string, timeout time.Duration) (net.Conn, error) {
+	conn, err := tcpDialer.DialTimeout(addr, timeout)
+	if err != nil {
+		if host, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
+			dns.drop(host)
+		}
+	}
+	return conn, err
+}
 
 func evictOldestProxyClient() {
 	proxyMutex.Lock()
@@ -140,7 +153,8 @@ func PrepareProxy(option *RequestOptions, targetURL string) (*fasthttp.Client, e
 			ConnectTimeout: 15 * time.Second,
 			TCPDialer: fasthttp.TCPDialer{
 				Concurrency:      4096,
-				DNSCacheDuration: 6 * time.Hour,
+				Resolver:         dns,
+				DNSCacheDuration: time.Second,
 			},
 			Config: httpproxy.Config{
 				HTTPProxy:  proxy,
@@ -184,10 +198,7 @@ func newSocks5FasthttpDialer(proxyURL string) (fasthttp.DialFunc, error) {
 			Password: password,
 		}
 	}
-	dialer, err := proxy.SOCKS5("tcp", u.Host, auth, &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 15 * time.Second,
-	})
+	dialer, err := proxy.SOCKS5("tcp", u.Host, auth, cachedDialer{})
 	if err != nil {
 		return nil, err
 	}

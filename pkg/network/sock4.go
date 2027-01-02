@@ -3,14 +3,13 @@ package network
 // Reference https://github.com/SteffenLoges/socks4/blob/main/dialer.go
 // https://github.com/SteffenLoges/socks4/blob/main/resolveHost.go
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/valyala/fasthttp"
 )
 
 const (
@@ -32,14 +31,16 @@ func FasthttpDialer(protocol int, proxyAddr, userID string, timeout time.Duratio
 
 func resolveHost(host string) (net.IP, error) {
 
-	ips, err := net.LookupIP(host)
+	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+	defer cancel()
+	ips, err := dns.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, err
 	}
 
 	// find and return the first valid IPv4
 	for _, ip := range ips {
-		i := ip.To4()
+		i := ip.IP.To4()
 		if i != nil && len(i) == net.IPv4len {
 			return i, nil
 		}
@@ -66,17 +67,10 @@ func dialer(protocol int, proxyAddr, targetAddr, userID string, timeout time.Dur
 	}
 
 	// Connect to the proxy
-	dialer := &fasthttp.TCPDialer{
-		Concurrency:      4096,
-		DNSCacheDuration: 6 * time.Hour,
+	if timeout <= 0 {
+		timeout = dialTimeout
 	}
-
-	var conn net.Conn
-	if timeout > 0 {
-		conn, err = dialer.DialTimeout(proxyAddr, timeout)
-	} else {
-		conn, err = dialer.DialTimeout(proxyAddr, 15*time.Second)
-	}
+	conn, err := dialCached(proxyAddr, timeout)
 	if err != nil {
 		return nil, err
 	}

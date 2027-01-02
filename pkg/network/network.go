@@ -15,8 +15,6 @@ import (
 
 	"github.com/andybalholm/brotli"
 	fhttp "github.com/bogdanfinn/fhttp"
-	tls_client "github.com/bogdanfinn/tls-client"
-	tls_profiles "github.com/bogdanfinn/tls-client/profiles"
 	"github.com/klauspost/compress/zstd"
 	"github.com/miru-project/miru-core/pkg/logger"
 	"github.com/valyala/fasthttp"
@@ -139,17 +137,17 @@ func (a *jarAdapter) GetAllCookies() map[string][]*fhttp.Cookie {
 // browser-impersonating HTTP client. The persistent cookie jar is shared with
 // the fasthttp client (via tlsJar) so cookies survive across both transports.
 func requestWithTLSClient(requrl string, option *RequestOptions) (Response[string], error) {
-	client, req, err := newTLSRequest(requrl, option, getTimeoutSeconds(option))
+	timeout := time.Duration(getTimeoutSeconds(option)) * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resp, release, err := doTLS(ctx, requrl, option)
 	if err != nil {
 		return Response[string]{}, err
 	}
-	defer client.CloseIdleConnections()
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return Response[string]{}, err
-	}
-	defer resp.Body.Close()
+	defer func() {
+		resp.Body.Close()
+		release(ctx.Err() != nil)
+	}()
 
 	nhResp := netHTTPResponseFromFhttp(resp)
 	body, err := readDecompressed(nhResp)
@@ -172,40 +170,9 @@ func requestWithTLSClient(requrl string, option *RequestOptions) (Response[strin
 	}, nil
 }
 
-// newTLSRequest prepares a browser-impersonating client and its request. The
-// timeout covers the whole response; 0 sets none.
-func newTLSRequest(requrl string, option *RequestOptions, timeoutSeconds int) (tls_client.HttpClient, *fhttp.Request, error) {
+// newTLSRequest prepares a request for a browser-impersonating client.
+func newTLSRequest(requrl string, option *RequestOptions) (*fhttp.Request, error) {
 	cfg := option.TLSConfig
-
-	// Resolve the browser-impersonation profile. An empty profile falls back to
-	// the tls-client default (Chrome).
-	clientProfile, ok := tls_profiles.MappedTLSClients[cfg.Profile]
-	if !ok {
-		clientProfile = tls_profiles.DefaultClientProfile
-	}
-
-	options := []tls_client.HttpClientOption{
-		tls_client.WithCookieJar(&jarAdapter{inner: jar}),
-		tls_client.WithClientProfile(clientProfile),
-		tls_client.WithTimeoutSeconds(timeoutSeconds),
-	}
-
-	if proxy := getProxyURL(option); proxy != "" && proxyEnabled() {
-		options = append(options, tls_client.WithProxyUrl(proxy))
-	}
-
-	if cfg.DisableRedirect {
-		options = append(options, tls_client.WithNotFollowRedirects())
-	}
-
-	if cfg.InsecureSkipVerify {
-		options = append(options, tls_client.WithInsecureSkipVerify())
-	}
-
-	client, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), options...)
-	if err != nil {
-		return nil, nil, err
-	}
 
 	// Percent-encode any non-ASCII byte in the request target, exactly like
 	// the plain fasthttp transport does (Cloudflare answers 400 for raw
@@ -214,7 +181,7 @@ func newTLSRequest(requrl string, option *RequestOptions, timeoutSeconds int) (t
 	requrl = encodeNonASCIIRequestURI(requrl)
 	req, err := fhttp.NewRequest(checkRequestMethod(option.Method), requrl, readerForBody(option))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	for k, v := range option.Headers {
@@ -231,7 +198,7 @@ func newTLSRequest(requrl string, option *RequestOptions, timeoutSeconds int) (t
 		}
 		req.Header.Set("User-Agent", ua)
 	}
-	return client, req, nil
+	return req, nil
 }
 
 // netHTTPResponseFromFhttp converts a bogdanfinn/fhttp response into a standard
@@ -587,7 +554,7 @@ func Init() {
 		ReadTimeout:               30 * time.Second,
 		WriteTimeout:              30 * time.Second,
 		Dial: func(addr string) (net.Conn, error) {
-			return tcpDialer.DialTimeout(addr, 15*time.Second)
+			return dialCached(addr, dialTimeout)
 		},
 		MaxConnsPerHost: 300,
 		// TLSConfig:       &tls.Config{MinVersion: tls.VersionTLS12},

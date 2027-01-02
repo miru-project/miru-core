@@ -131,13 +131,8 @@ func sendStream(ctx context.Context, method, rawURL string, headers map[string]s
 // sendTLSStream sends the request with a browser's TLS fingerprint.
 func sendTLSStream(ctx context.Context, method, rawURL string, headers map[string]string, profile string) (*http.Response, error) {
 	option := &RequestOptions{Method: method, Headers: headers, TLSConfig: &TLSConfig{Profile: profile}}
-	client, req, err := newTLSRequest(rawURL, option, 0)
+	res, release, err := doTLS(ctx, rawURL, option)
 	if err != nil {
-		return nil, err
-	}
-	res, err := client.Do(req.WithContext(ctx))
-	if err != nil {
-		client.CloseIdleConnections()
 		return nil, err
 	}
 	out := netHTTPResponseFromFhttp(res)
@@ -145,19 +140,30 @@ func sendTLSStream(ctx context.Context, method, rawURL string, headers map[strin
 	if res.Request != nil {
 		out.Request = &http.Request{URL: res.Request.URL} // after redirects
 	}
-	out.Body = &tlsBody{ReadCloser: res.Body, client: client}
+	out.Body = &tlsBody{ReadCloser: res.Body, ctx: ctx, release: release}
 	return out, nil
 }
 
-// tlsBody drops the connection with the client, which serves one request.
+// tlsBody gives the client back once the transfer ended.
 type tlsBody struct {
 	io.ReadCloser
-	client interface{ CloseIdleConnections() }
+	ctx     context.Context
+	release func(failed bool)
+	failed  bool
+	once    sync.Once
+}
+
+func (b *tlsBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !wasCancelled(b.ctx) {
+		b.failed = true
+	}
+	return n, err
 }
 
 func (b *tlsBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.client.CloseIdleConnections()
+	b.once.Do(func() { b.release(b.failed) })
 	return err
 }
 
