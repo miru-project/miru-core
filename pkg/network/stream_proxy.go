@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/miru-project/miru-core/config"
@@ -41,6 +43,8 @@ const (
 	// players read every variant a master lists. It names the variant by
 	// base64url(absolute URL); any other value takes the first.
 	proxyVariantParam = "__v"
+	// proxyDurationParam is the length of an HLS segment in seconds.
+	proxyDurationParam = "__d"
 )
 
 // encodeProxyHeaders serialises headers to base64url(json). Returns "" for an
@@ -129,6 +133,10 @@ func BuildProxyPath(target string, headers map[string]string, tlsProfile string)
 // could not be reached.
 const proxyErrorHeader = "Miru-Proxy-Error"
 
+// coreRequestHeader marks the core's own requests to its proxy (downloads):
+// they are not the player's traffic.
+const coreRequestHeader = "Miru-Core-Request"
+
 // Headers that belong to one connection, not to the request or response.
 var hopHeaders = map[string]bool{
 	"Connection": true, "Keep-Alive": true, "Proxy-Connection": true,
@@ -155,7 +163,7 @@ func proxyStream(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[st
 	} else {
 		for key, value := range ctx.Request.Header.All() {
 			name := http.CanonicalHeaderKey(string(key))
-			if name != "Host" && !hopHeaders[name] {
+			if name != "Host" && name != coreRequestHeader && !hopHeaders[name] {
 				headers[name] = string(value)
 			}
 		}
@@ -170,7 +178,32 @@ func proxyStream(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[st
 		headers[http.CanonicalHeaderKey(k)] = v
 	}
 
-	res, err := openStream(context.Background(), string(ctx.Method()), targetURL, headers, useTLS, profile)
+	metered := wrapped && len(ctx.Request.Header.Peek(coreRequestHeader)) == 0
+	if metered {
+		streamSpeed.begin()
+	}
+	open := func(address string) (*http.Response, error) {
+		return openStream(context.Background(), string(ctx.Method()), address, headers, useTLS, profile)
+	}
+	res, err, auto := (*http.Response)(nil), error(nil), false
+	openWhole := func(address string) (*http.Response, error) {
+		whole := maps.Clone(headers)
+		delete(whole, "Range")
+		return openStream(context.Background(), fasthttp.MethodGet, address, whole, useTLS, profile)
+	}
+	if wrapped && ctx.IsGet() {
+		res, err, auto = openAuto(ctx, targetURL, open, openWhole)
+		if key := readKeyParam(ctx); !auto && key.uri != "" {
+			res, err = openDecrypted(targetURL, key, headers["Range"], openWhole)
+			auto = true
+		}
+	}
+	if !auto {
+		res, err = open(targetURL)
+	}
+	if metered {
+		streamSpeed.end(0)
+	}
 	if err != nil {
 		ctx.Error(err.Error(), fasthttp.StatusBadGateway)
 		ctx.Response.Header.Set(proxyErrorHeader, "1")
@@ -195,7 +228,17 @@ func proxyStream(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[st
 		return
 	}
 
+	if metered && res.StatusCode < 300 {
+		res.Body = meteredBody{res.Body}
+		seconds, _ := strconv.ParseFloat(string(ctx.QueryArgs().Peek(proxyDurationParam)), 64)
+		sent := res.ContentLength
+		if sent < 0 { // decrypted on the way
+			sent, _ = strconv.ParseInt(res.Header.Get("Content-Length"), 10, 64)
+		}
+		streamSpeed.segment(sent, seconds)
+	}
 	if wrapped && res.StatusCode < 300 {
+		asked := targetURL
 		if res.Request != nil && res.Request.URL != nil {
 			targetURL = res.Request.URL.String()
 		}
@@ -211,7 +254,17 @@ func proxyStream(ctx *fasthttp.RequestCtx, targetURL string, extraHeaders map[st
 			}
 			if isM3U8("", string(text)) {
 				origin := string(ctx.URI().Scheme()) + "://" + string(ctx.Host())
-				text = []byte(rewriteM3U8(chosenVariant(ctx, string(text), targetURL), targetURL, origin, extraHeaders, useTLS, profile))
+				rewrite := func(playlist string) string {
+					return rewriteM3U8(playlist, targetURL, origin, extraHeaders, useTLS, profile)
+				}
+				id := string(ctx.QueryArgs().Peek(proxyAutoParam))
+				if s := findAutoSession(id); s != nil {
+					text = []byte(s.autoMedia(id, asked, string(text), targetURL, rewrite, openWhole))
+				} else if id != "" {
+					text = []byte(autoMaster(string(text), targetURL, rewrite))
+				} else {
+					text = []byte(rewrite(chosenVariant(ctx, string(text), targetURL)))
+				}
 				ctx.SetContentType("application/vnd.apple.mpegurl")
 			}
 			// another text than the server's: its size and ranges are void
@@ -357,6 +410,7 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 		return child
 	}
 
+	seconds := ""
 	lines := strings.Split(manifest, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -364,6 +418,12 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 			continue
 		}
 		if strings.HasPrefix(trimmed, "#") {
+			if info, ok := strings.CutPrefix(trimmed, "#EXTINF:"); ok {
+				length, _, _ := strings.Cut(info, ",")
+				if _, err := strconv.ParseFloat(length, 64); err == nil {
+					seconds = length
+				}
+			}
 			// Rewrite a URI="..." attribute if present (keys, alt renditions, maps).
 			if idx := strings.Index(line, `URI="`); idx != -1 {
 				start := idx + len(`URI="`)
@@ -376,6 +436,10 @@ func rewriteM3U8(manifest, baseURL, proxyOrigin string, headers map[string]strin
 		}
 		// A bare non-comment line is a segment or variant-playlist URI.
 		lines[i] = proxify(trimmed)
+		if seconds != "" && lines[i] != trimmed {
+			lines[i] += "&" + proxyDurationParam + "=" + seconds
+		}
+		seconds = ""
 	}
 	return strings.Join(lines, "\n")
 }

@@ -370,6 +370,9 @@ func prepareRequest(req *fasthttp.Request, reqUrl string, option *RequestOptions
 	for k, v := range option.Headers {
 		req.Header.Set(k, v)
 	}
+	if IsProxyURL(reqUrl) {
+		req.Header.Set(coreRequestHeader, "1")
+	}
 
 	// Body
 	if option.RequestBody != "" {

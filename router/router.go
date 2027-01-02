@@ -74,6 +74,7 @@ func panicGuard(app *fasthttp_router.Router) fasthttp.RequestHandler {
 
 func initProxy(app *fasthttp_router.Router) {
 	app.ANY("/proxy/{path:*}", network.Proxy)
+	app.GET("/stream/speed", network.StreamSpeed)
 }
 // WebDavLoginJson defines the structure for WebDAV login requests
 type WebDavLoginJson struct {
