@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // TestActiveRunningCount verifies the running-slot counter tracks live tasks.
@@ -391,5 +392,46 @@ func TestGetMaxConcurrentBounds(t *testing.T) {
 	maxConcurrent = 5
 	if got := GetMaxConcurrent(); got != 5 {
 		t.Fatalf("expected cap 5, got %d", got)
+	}
+}
+
+// A paused run can outlive the pause (a stream finishes its segment request
+// first). Ending after the resume, it must not take the new run with it.
+func TestOldRunEndingLateLeavesTheResumedRunAlone(t *testing.T) {
+	resetSchedulerState()
+	t.Cleanup(ClearActiveProgressForTest)
+	p := &Progress{TaskID: genTaskID(), Status: Downloading, MediaType: Hls, Key: "late"}
+	statusMap.Store(p.TaskID, p)
+	param := &Mp4TaskParam{TaskParam: TaskParam{taskID: p.TaskID}}
+
+	oldMayEnd, oldEnded := make(chan struct{}), make(chan struct{})
+	startDownloadTask(param, func(*Mp4TaskParam, context.Context) {
+		defer close(oldEnded)
+		<-oldMayEnd
+	})
+	if err := PauseTask(p.TaskID); err != nil {
+		t.Fatal(err)
+	}
+
+	newStopped := make(chan struct{})
+	p.Status = Downloading
+	startDownloadTask(param, func(_ *Mp4TaskParam, ctx context.Context) {
+		<-ctx.Done()
+		close(newStopped)
+	})
+	close(oldMayEnd)
+	<-oldEnded
+	time.Sleep(50 * time.Millisecond)
+
+	if _, running := tasks.Load(p.TaskID); !running {
+		t.Error("the resumed run is no longer tracked")
+	}
+	if err := PauseTask(p.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-newStopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pause did not stop the resumed run")
 	}
 }

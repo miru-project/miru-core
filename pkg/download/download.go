@@ -22,6 +22,12 @@ import (
 )
 
 var tasks = sync.Map{}  // taskId → context.CancelFunc (running goroutines)
+
+// taskRuns: taskId → the run (a *int) tasks belongs to. A paused run may end
+// after the task was resumed; it must not unregister the newer one.
+var taskRuns = map[int]*int{}
+var taskRunsMu sync.Mutex
+
 var statusMap sync.Map  // taskId → *Progress (all known tasks)
 var taskParams sync.Map // taskId → TaskParamInterface
 
@@ -629,7 +635,11 @@ func ResumeTask(taskId int) error {
 func startDownloadTask[T TaskParamInterface](param T, taskFunc func(param T, ctx context.Context)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	taskId := param.GetTaskID()
+	run := new(int)
+	taskRunsMu.Lock()
+	taskRuns[taskId] = run
 	tasks.Store(taskId, cancel)
+	taskRunsMu.Unlock()
 
 	go func() {
 		defer cancel()
@@ -643,7 +653,12 @@ func startDownloadTask[T TaskParamInterface](param T, taskFunc func(param T, ctx
 			}()
 			taskFunc(param, ctx)
 		}()
-		tasks.Delete(taskId)
+		taskRunsMu.Lock()
+		if taskRuns[taskId] == run {
+			delete(taskRuns, taskId)
+			tasks.Delete(taskId)
+		}
+		taskRunsMu.Unlock()
 		scheduleDownloads()
 	}()
 }
